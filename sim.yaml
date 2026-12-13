@@ -36,4 +36,7 @@ devices:
     # faults: { outage: { p: 0.002, duration: 30m, mode: offline } }
     signals:
       temperature: { base: 15.0, daily_amplitude: 1.5, noise: 0.05, decimals: 2 }
+      # Spikes: replace the line above with this one (0.5% of readings jump ±8 °C for one
+      # reading, which the spike check flags within a minute):
+      # temperature: { base: 15.0, daily_amplitude: 1.5, noise: 0.05, decimals: 2, faults: { spike: { p: 0.005, magnitude: 8 } } }
       dissolved_oxygen: { base: 9.0, daily_amplitude: 1.2, noise: 0.1, decimals: 2 }
