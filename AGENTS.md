@@ -35,7 +35,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | TimescaleDB 2.32 (PG16) | `docker-compose.yaml` service `db` | running, data on a volume |
 | Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource provisioned, no dashboards |
 | Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | minimal, see below |
-| Schema | `src/mqtt_lab/db.py` | single `reading` hypertable, created at startup |
+| Schema | `db/migrations/` (dbmate) | single `reading` hypertable; applied by `just up` |
 | Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); no faults yet |
 | ChirpStack v4 | — | missing |
 | Sensor metadata | — | missing |
@@ -51,7 +51,8 @@ mosquitto.conf             # listener 1883, anonymous (lab only), persistence
 grafana/provisioning/      # datasources (and later dashboards) loaded at Grafana start
 pyproject.toml / uv.lock   # Python 3.13, managed with uv
 src/main.py                # entry point: DB connection + MQTT loop
-src/mqtt_lab/db.py    # connection + schema bootstrap
+src/mqtt_lab/db.py    # DB connection only
+db/migrations/             # schema: dbmate SQL migrations
 src/mqtt_lab/subscriber.py  # MQTT → reading table
 src/mqtt_lab/models.py     # ChirpStack uplink models (message contract)
 src/mqtt_lab/mapping.py    # uplink -> reading rows
@@ -63,7 +64,7 @@ tests/                     # pytest
 ## Running locally
 
 ```sh
-just up                       # broker, db, grafana
+just up                       # broker, db, grafana; applies DB migrations
 uv sync                       # Python deps
 just ingest                   # ingest service (runs on the host)
 just watch 'lab/#'            # print broker traffic for a topic filter
@@ -141,8 +142,14 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
   Primary key `(site, signal, time)`.
 - Treat raw readings as **immutable**: quality flags and corrections go in their own
   columns or tables, never overwrite `value`. *(Proposed; confirm with the owner.)*
-- The schema is currently created with `CREATE ... IF NOT EXISTS` in `db.py` at
-  startup. There is no migration tool yet.
+- Schema changes only through new dbmate migration files in `db/migrations/`
+  (`just new-migration <name>`, then `just migrate`). Never edit a migration once it is
+  applied or committed; never create schema from application code.
+- Each migration has a `-- migrate:down` section that undoes it.
+- TimescaleDB statements that refuse to run in a transaction (e.g. creating a
+  continuous aggregate with data, `refresh_continuous_aggregate`) go in a file marked
+  `-- migrate:up transaction:false`.
+- Migrations are committed separately from the code that uses them.
 
 ## Topic notes
 
@@ -223,7 +230,8 @@ Ask the owner before implementing any of these:
 3. **Duplicate-with-different-value policy** (see Idempotency).
 4. **Data-quality execution:** ingest-time vs. scheduled SQL, and the flag encoding.
 5. **Broker metrics storage:** `$SYS` bridge into TimescaleDB vs. Prometheus.
-6. **Schema management:** keep bootstrap SQL in `db.py` or move to versioned SQL files.
+6. ~~**Schema management**~~ (decided): dbmate, plain SQL migrations in `db/migrations/`,
+   run by a one-shot Compose service.
 
 ## Task list
 
@@ -234,6 +242,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [x] Named volumes for TimescaleDB, Grafana and Mosquitto data
 - [x] Mosquitto persistence so queued QoS 1 messages survive restarts
 - [x] Pin images (Mosquitto by digest, since no `2.1.x` tag is published)
+- [x] Database migrations with dbmate (`just migrate`, applied by `just up`)
 - [ ] ChirpStack v4 + gateway bridge + Redis in Compose (depends on open decision 1)
 - [ ] Move connection settings (DB DSN, broker host) out of the code into environment variables
 
@@ -287,9 +296,9 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [ ] Provision dashboards as JSON in the repo
 
 ### Project hygiene
-- [ ] README with a quick start
+- [x] README with a quick start
 - [x] Dev dependency group (`ruff`, `pyright`, `pre-commit`)
 - [x] Pre-commit hook: `ruff format` + `pyright`
 - [x] `justfile` with recipes for the stack, ingest, watching traffic, psql, checks
 - [~] Tests: contract and mapping covered; quality checks and DB inserts not yet
-- [ ] Initial commit (repo has no commits yet)
+- [x] Initial commit

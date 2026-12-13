@@ -51,11 +51,13 @@ flowchart TB
         ingest["Ingest service<br/>just ingest"]
         conf["mosquitto.conf"]
         prov["grafana/provisioning/"]
+        mig["db/migrations/"]
     end
     subgraph compose["Docker Compose: mqtt_lab"]
         broker["mosquitto<br/>:1883"]
         db["db (TimescaleDB)<br/>:5432"]
         grafana["grafana<br/>:3000"]
+        migrate["migrate (dbmate)<br/>one-shot"]
     end
     v1[("mosquitto_data")]
     v2[("db_data")]
@@ -66,6 +68,8 @@ flowchart TB
     grafana -- "db:5432" --> db
     conf -. "bind mount" .-> broker
     prov -. "bind mount" .-> grafana
+    mig -. "bind mount" .-> migrate
+    migrate -- "db:5432: apply pending,<br/>then exit" --> db
     broker --- v1
     db --- v2
     grafana --- v3
@@ -217,7 +221,7 @@ Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/
 [just](https://just.systems).
 
 ```sh
-just up          # Mosquitto :1883, TimescaleDB :5432, Grafana :3000
+just up          # Mosquitto :1883, TimescaleDB :5432, Grafana :3000, applies DB migrations
 uv sync
 just ingest      # start the ingest service
 just watch       # in another terminal: print all broker traffic
@@ -227,7 +231,9 @@ Run `just` to list all recipes:
 
 | Recipe | What it does |
 |---|---|
-| `just up` / `just down` | start / stop the stack (data stays in the volumes) |
+| `just up` / `just down` | start the stack and apply DB migrations / stop it (data stays in the volumes) |
+| `just migrate [up\|status\|rollback]` | run dbmate (default `up`) |
+| `just new-migration <name>` | create an empty migration file in `db/migrations/` |
 | `just logs [service…]` | follow container logs |
 | `just sim [config]` | run the sensor simulator (default `sim.yaml`; edits apply live) |
 | `just backfill [days] [config]` | publish N days (default 14) of simulated history |
@@ -269,6 +275,24 @@ Every commit runs `ruff format` and `pyright` (see `.pre-commit-config.yaml`). I
 `ruff format` changes files, the commit is aborted: re-stage and commit again.
 Run the hooks by hand with `just check`.
 
+### Schema changes
+
+The database schema is managed with [dbmate](https://github.com/amacneil/dbmate):
+plain SQL files in `db/migrations/`, applied in timestamp order and recorded in the
+`schema_migrations` table. `just up` applies pending migrations automatically.
+
+```sh
+just new-migration add_sensor_table   # creates db/migrations/<timestamp>_add_sensor_table.sql
+# write the SQL under "-- migrate:up" (and the undo under "-- migrate:down")
+just migrate                          # apply
+just migrate status                   # what's applied / pending
+just migrate rollback                 # undo the latest
+```
+
+Never edit a migration that has been applied or committed; add a new one. Some
+TimescaleDB statements refuse to run inside a transaction; mark such a file with
+`-- migrate:up transaction:false`.
+
 ## Repository layout
 
 ```
@@ -276,7 +300,8 @@ docker-compose.yaml         Mosquitto, TimescaleDB, Grafana (pinned images, name
 mosquitto.conf              broker config (anonymous, lab only, persistence)
 grafana/provisioning/       Grafana datasources, loaded at startup
 src/main.py                 ingest entry point
-src/mqtt_lab/db.py          DB connection and schema bootstrap
+src/mqtt_lab/db.py          DB connection
+db/migrations/              database schema (dbmate SQL migrations)
 src/mqtt_lab/subscriber.py  MQTT → reading table
 src/mqtt_lab/models.py      ChirpStack uplink models (message contract)
 src/mqtt_lab/mapping.py     uplink → reading rows
