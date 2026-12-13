@@ -29,9 +29,10 @@ flowchart LR
     meta["sensors.yaml<br/>just sync-sensors"]
     metrics["Metrics bridge<br/>just metrics"]
 
-    sim -- "application/…/event/up<br/>QoS 1" --> broker
+    sim -- "application/…/event/up QoS 1<br/>lab/stats/sim" --> broker
     cs -. "same topic + format,<br/>replaces the simulator later" .-> broker
     broker -- "application/+/device/+/event/up<br/>QoS 1" --> ingest
+    ingest -- "lab/stats/ingest" --> broker
     ingest -- "to_readings() + sensor_id lookup →<br/>INSERT … ON CONFLICT DO NOTHING" --> db
     db --> grafana
     meta -- "sensor, sensor_config" --> db
@@ -86,7 +87,8 @@ The ingest subscribes (in `on_connect`, so it resubscribes after a reconnect) to
 uplink, validates it against the message contract, and inserts one row per signal.
 Uplinks it can't accept (bad JSON, missing `site` tag or decoded `object`, unknown
 sensor) are logged and stored in the `dead_letter` table (see [Dead letters](#dead-letters)). Duplicates (QoS 1 redelivery, retransmissions) hit the primary key
-`(sensor_id, time)` and are logged as `0 rows inserted`.
+`(sensor_id, time)` and are logged as `0 rows inserted`. Every 60 s the ingest
+publishes its counters on `lab/stats/ingest` (see [Broker metrics](#broker-metrics)).
 
 ```mermaid
 sequenceDiagram
@@ -263,7 +265,9 @@ flowchart TD
     due --> loop
 ```
 
-The simulator logs published vs. acknowledged (PUBACK) counts every minute and on exit.
+The simulator logs published vs. acknowledged (PUBACK) counts every minute and on exit,
+and publishes them on `lab/stats/sim` every minute; a backfill publishes its counters
+once at the end on `lab/stats/backfill` (see [Broker metrics](#broker-metrics)).
 
 ### Backfill
 
@@ -590,10 +594,19 @@ client counters in the `metric` hypertable, one row per value received:
   string is skipped). Counters such as `publish/messages/dropped` are cumulative since
   the broker started; the `load/.../1min` values are Mosquitto's own moving averages per
   minute.
-- **Clients:** counters published as a flat JSON object on `lab/stats/<source>`, e.g.
-  `{"published": 120, "acked": 120}` (model `ClientStats` in `models.py`). Invalid
-  payloads are logged and skipped. The simulator and the ingest publish theirs from the
-  next PR on.
+- **Clients:** counters published as a flat JSON object on `lab/stats/<source>`
+  (model `ClientStats` in `models.py`), cumulative since the client started, QoS 0.
+  Invalid payloads are logged and skipped.
+
+  | source | when | counters |
+  |---|---|---|
+  | `sim` | every minute | `published` (incl. duplicates), `duplicates`, `acked` (PUBACKs) |
+  | `backfill` | once at the end | same as `sim` |
+  | `ingest` | every 60 s | `uplinks` (received), `rejected` (dead-lettered), `inserted` / `duplicate` (reading rows) |
+
+  `acked` counts PUBACKs of uplinks only; the stats messages themselves (QoS 0)
+  are not counted. Rows that a partially known uplink stored before it was
+  dead-lettered are not in `inserted`.
 
 The bridge is independent of the ingest, so broker metrics keep coming while the ingest
 is down. It writes roughly half a million rows a day; retention comes with the

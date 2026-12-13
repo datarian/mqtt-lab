@@ -34,14 +34,14 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Mosquitto 2.1 | `docker-compose.yaml`, `mosquitto.conf` | running, anonymous, persistence on a volume |
 | TimescaleDB 2.32 (PG16) | `docker-compose.yaml` service `db` | running, data on a volume |
 | Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource provisioned, no dashboards |
-| Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | ChirpStack uplinks → `reading`; rejected uplinks go to `dead_letter` (`just replay-dead-letters`); no persistent session yet |
+| Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | ChirpStack uplinks → `reading`; rejected uplinks go to `dead_letter` (`just replay-dead-letters`); no persistent session yet; counters published on `lab/stats/ingest` |
 | Schema | `db/migrations/` (dbmate) | `reading` hypertable, `sensor` + `sensor_config`, `dead_letter`; applied by `just up` |
-| Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage`, `out_of_range`, `spike` |
+| Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage`, `out_of_range`, `spike`; counters on `lab/stats/sim` / `lab/stats/backfill` |
 | ChirpStack v4 | — | missing |
 | Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; `reading.sensor_id` references `sensor` |
 | Data-quality checks | `config_flags()`, `spike_check()` + `spike_job` (migrations), `subscriber.py` | out-of-range and no-config bits set on insert; spike bit by a TimescaleDB job (every minute, 6 h window); flatline, gap, drift missing |
 | Rollups / retention | `reading_5m`, `reading_1h` (migrations), `just refresh-rollups` | continuous aggregates (clean-only avg/min/max, flag counts), real-time, 1-day refresh policies; retention missing |
-| Broker metrics | `src/mqtt_lab/metrics.py`, `just metrics`, `metric` table | numeric `$SYS/broker/#` values and `lab/stats/+` client counters stored; clients don't publish stats yet; no dashboard yet |
+| Broker metrics | `src/mqtt_lab/metrics.py`, `just metrics`, `metric` table | numeric `$SYS/broker/#` values and `lab/stats/+` client counters stored; sim, backfill and ingest publish their counters; no dashboard yet |
 
 ## Repository layout
 
@@ -253,7 +253,9 @@ older late data, including every backfill, is rechecked by hand
 - Mosquitto `$SYS` does **not** expose PUBACK counts. "Acknowledged" has to come from
   the clients: the simulator counts publishes vs. PUBACKs (`on_publish` fires on PUBACK
   for QoS 1), and the ingest counts messages received vs. rows actually inserted
-  (inserted vs. dropped as duplicates).
+  (inserted vs. dropped as duplicates). Both publish their counters on
+  `lab/stats/<source>` (`ClientStats`); the simulator's `acked` counts PUBACKs of
+  uplinks only.
 - Broker metrics (decided): a small `$SYS` → TimescaleDB bridge (`just metrics`) writes
   the `metric` table; client counters travel over MQTT (`lab/stats/<source>`,
   `ClientStats`) and are stored by the same bridge. No Prometheus.
@@ -294,7 +296,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [x] Sensor simulator: several sites and signals, configurable interval (YAML, hot reload)
 - [~] Fault injection: `duplicate`, `late`, `outage` (modes `offline`/`lost`) and value faults `out_of_range`, `spike` (per signal) done; flatlines, slow drift still to do. Fault logic lives in `sim/faults.py` (`plan_reading()` decides all faults for one scheduled reading, shared by run and backfill) with its own seeded RNG per device; transport faults per device, value faults per signal (schema sketch in the simulator spec). `fCnt` always follows transmission order (late uplinks get the next counter when sent), so later fCnt-gap detection means lost packets, not late ones
 - [x] Backfill of historic data (`just backfill`)
-- [~] Client-side publish/PUBACK counters (logged every minute, not yet exported for the dashboard)
+- [x] Client-side publish/PUBACK counters (logged and published on `lab/stats/sim` every minute, `lab/stats/backfill` at the end)
 
 ### Ingest
 - [x] Subscriber writes ChirpStack uplinks to `reading` with QoS 1 (`subscriber.py`)
@@ -302,7 +304,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [ ] Fixed client ID + persistent session
 - [~] Handle malformed payloads without crashing the loop (rejected uplinks dead-lettered; DB errors still stop the ingest)
 - [x] Replace `print` with `logging`
-- [ ] Ingest counters (received, inserted, duplicate, rejected)
+- [x] Ingest counters (received, inserted, duplicate, rejected; `lab/stats/ingest` every 60 s)
 - [x] ChirpStack uplink parsing via `models` + `mapping`
 - [ ] Store uplink metadata (`deduplicationId`, `fCnt`, receive time) in an `uplink` table, with the idempotency / gap-detection work
 - [ ] Faster ingest (batched inserts) for large backfills
