@@ -114,6 +114,8 @@ def backfill(config_path: Path, days: int) -> None:
                 log.info("%d messages, up to %s", n, event.time)
         if info is not None:
             _wait_for_ack(info)
+        # One stats message at the end: backfills take seconds to minutes.
+        publisher.publish_stats("backfill").wait_for_publish(timeout=_ACK_TIMEOUT_S)
     finally:
         log.info(publisher.summary())
         publisher.close()

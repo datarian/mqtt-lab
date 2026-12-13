@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -77,13 +78,18 @@ class _FakeClient:
 
     def publish(self, topic, payload, qos):
         self.payloads.append((topic, payload, qos))
-        return f"info-{len(self.payloads)}"
+        return SimpleNamespace(mid=len(self.payloads))
 
 
-def test_publish_sends_identical_copies_and_counts_them():
+def _publisher() -> tuple[Publisher, _FakeClient]:
     publisher = Publisher(BrokerConfig(), client_id="test")
     fake = _FakeClient()
     publisher._client = fake  # type: ignore[assignment]
+    return publisher, fake
+
+
+def test_publish_sends_identical_copies_and_counts_them():
+    publisher, fake = _publisher()
 
     info = publisher.publish("t", _uplink(), copies=2)
 
@@ -91,7 +97,7 @@ def test_publish_sends_identical_copies_and_counts_them():
     assert len(set(fake.payloads)) == 1  # byte-identical, QoS 1
     assert fake.payloads[0][2] == 1
     assert (publisher.published, publisher.duplicates) == (3, 2)
-    assert info == "info-3"
+    assert info.mid == 3
     assert "incl. 2 duplicates" in publisher.summary()
 
 
@@ -99,3 +105,26 @@ def test_connect_to_unreachable_broker_raises_connection_error():
     publisher = Publisher(BrokerConfig(host="127.0.0.1", port=1), client_id="test")
     with pytest.raises(ConnectionError, match="127.0.0.1:1"):
         publisher.connect()
+
+
+def test_publish_stats_sends_the_counters_with_qos_0():
+    publisher, fake = _publisher()
+    publisher.publish("t", _uplink(), copies=1)
+
+    publisher.publish_stats("sim")
+
+    topic, payload, qos = fake.payloads[-1]
+    assert (topic, qos) == ("lab/stats/sim", 0)
+    assert json.loads(payload) == {"published": 2, "duplicates": 1, "acked": 0}
+
+
+def test_acked_counts_pubacks_of_uplinks_only():
+    publisher, _ = _publisher()
+    uplink = publisher.publish("t", _uplink())  # mid 1, QoS 1
+    stats = publisher.publish_stats("sim")  # mid 2, QoS 0: on_publish fires when sent
+
+    publisher._on_publish(None, None, stats.mid, None, None)
+    publisher._on_publish(None, None, uplink.mid, None, None)
+    publisher._on_publish(None, None, uplink.mid, None, None)  # repeated callback
+
+    assert publisher.acked == 1

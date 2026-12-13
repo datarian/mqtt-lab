@@ -176,6 +176,7 @@ def run(config_path: Path) -> None:
             publish_due(publisher, config, state, _now())
             if time.monotonic() - last_stats >= _STATS_EVERY_S:
                 log.info(publisher.summary())
+                publisher.publish_stats("sim")
                 last_stats = time.monotonic()
             wake = next_wakeup(state)
             wait = (wake - datetime.now(UTC)).total_seconds() if wake else _MAX_SLEEP_S

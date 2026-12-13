@@ -9,14 +9,13 @@ from paho.mqtt.enums import CallbackAPIVersion
 from pydantic import ValidationError
 
 from mqtt_lab.db import create_db_connection
-from mqtt_lab.models import ClientStats
+from mqtt_lab.models import STATS_PREFIX, ClientStats
 
 log = logging.getLogger(__name__)
 
 SYS_TOPIC = "$SYS/broker/#"  # Mosquitto publishes these every sys_interval (10 s)
-STATS_TOPIC = "lab/stats/+"  # client counters, one subtopic per source
+STATS_TOPIC = f"{STATS_PREFIX}+"  # client counters, one subtopic per source
 SYS_PREFIX = "$SYS/broker/"
-STATS_PREFIX = "lab/stats/"
 
 _INSERT = (
     "INSERT INTO metric (time, source, name, value) VALUES (now(), %s, %s, %s) "

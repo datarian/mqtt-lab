@@ -7,7 +7,13 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 
-from mqtt_lab.models import DecodedPayload, DeviceInfo, UplinkEvent
+from mqtt_lab.models import (
+    STATS_PREFIX,
+    ClientStats,
+    DecodedPayload,
+    DeviceInfo,
+    UplinkEvent,
+)
 from mqtt_lab.sim.config import ApplicationConfig, BrokerConfig, DeviceConfig
 
 log = logging.getLogger(__name__)
@@ -63,6 +69,7 @@ class Publisher:
         self.published = 0
         self.duplicates = 0
         self.acked = 0
+        self._unacked: set[int] = set()  # mids of uplinks still waiting for a PUBACK
         self._client = mqtt.Client(CallbackAPIVersion.VERSION2, client_id=client_id)
         self._client.on_connect = self._on_connect
         self._client.on_disconnect = self._on_disconnect
@@ -83,8 +90,10 @@ class Publisher:
         """Publish the event, plus `copies` identical duplicates; returns the last info."""
         payload = event.model_dump_json(by_alias=True)
         info = self._client.publish(topic, payload, qos=1)
+        self._unacked.add(info.mid)
         for _ in range(copies):
             info = self._client.publish(topic, payload, qos=1)
+            self._unacked.add(info.mid)
         self.published += 1 + copies
         self.duplicates += copies
         return info
@@ -94,6 +103,20 @@ class Publisher:
             f"published {self.published} (incl. {self.duplicates} duplicates), "
             f"acked {self.acked}"
         )
+
+    def stats(self) -> ClientStats:
+        return ClientStats(
+            {
+                "published": self.published,
+                "duplicates": self.duplicates,
+                "acked": self.acked,
+            }
+        )
+
+    def publish_stats(self, source: str) -> mqtt.MQTTMessageInfo:
+        """Counters on lab/stats/<source> for the metrics bridge; QoS 0, best-effort."""
+        payload = self.stats().model_dump_json()
+        return self._client.publish(f"{STATS_PREFIX}{source}", payload, qos=0)
 
     def close(self) -> None:
         self._client.disconnect()
@@ -111,4 +134,9 @@ class Publisher:
             log.info("disconnected from broker (%s)", reason_code)
 
     def _on_publish(self, client, userdata, mid, reason_code, properties) -> None:
-        self.acked += 1  # QoS 1: fires on PUBACK
+        # Fires on PUBACK for QoS 1, but also when a QoS 0 message (stats) is sent:
+        # count only uplinks. A PUBACK needs a broker round trip, so the mid is
+        # always recorded before it arrives.
+        if mid in self._unacked:
+            self._unacked.discard(mid)
+            self.acked += 1

@@ -53,6 +53,9 @@ class UplinkEvent(_ChirpStackModel):
     object: DecodedPayload | None = None  # only set when a codec is configured
 
 
+STATS_PREFIX = "lab/stats/"  # + source, e.g. lab/stats/sim
+
+
 class ClientStats(RootModel[dict[str, NonNegativeInt]]):
     """Client counters on `lab/stats/<source>`: name -> cumulative count since start.
 
