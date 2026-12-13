@@ -272,8 +272,9 @@ keeps memory bounded. It uses its own MQTT client ID, so it can run while `just 
 running. With the example `sim.yaml`, one day is 5760 messages.
 
 Backfilled readings are older than the spike job's 6 h window, so they get no `spike`
-bits on their own. Once the ingest has caught up, run
-`just recheck-spikes <backfill start>` (see [Spike check](#spike-check)).
+bits on their own, and the rollups' policy covers only the last day. Once the ingest
+has caught up, run `just recheck-spikes <backfill start>`: it rechecks spikes and
+refreshes the [rollups](#rollups).
 
 ```mermaid
 sequenceDiagram
@@ -464,9 +465,9 @@ A duplicate keeps the flag of its first arrival.
 
 When sensor metadata gains a period that starts in the past, `just sync-sensors`
 rechecks the affected readings (see [Sensor metadata](#sensor-metadata)). The spike
-check also changes flags after insert. Rollups built later (continuous aggregates)
-won't see such changes on their own for older time ranges; they will need a refresh
-of the rechecked range.
+check also changes flags after insert. The [rollups](#rollups) pick up such changes
+within a day automatically; the sync and `just recheck-spikes` refresh older ranges
+themselves.
 
 ```sh
 # share of flagged readings per sensor
@@ -519,6 +520,55 @@ just psql -c "select alter_job(job_id, config => '{\"lookback\": \"1 day\"}')
   from timescaledb_information.jobs where proc_name = 'spike_job'"   # widen the window
 ```
 
+## Rollups
+
+Two continuous aggregates summarise `reading` per sensor: `reading_5m` (5-minute
+buckets) and `reading_1h` (hourly). Grafana and ad-hoc queries use them for longer
+time ranges instead of the raw table.
+
+| column | meaning |
+|---|---|
+| `sensor_id`, `bucket` | sensor and bucket start |
+| `n` | all readings in the bucket |
+| `n_clean` | readings with `flag = 0` |
+| `avg`, `min`, `max` | over the clean readings only, so a `-999` or a spike can't distort them |
+| `n_out_of_range`, `n_no_config`, `n_spike` | readings with that flag bit (a reading can have several) |
+
+Both use real-time aggregation: buckets newer than the last refresh are computed from
+`reading` on the fly, so the newest data is always included. A refresh policy
+re-materializes the **last day** every 5 minutes (`reading_5m`) or 30 minutes
+(`reading_1h`). That window covers late uplinks (the simulator's `late` fault) and the
+spike job's 6 h window, so their changes reach the rollups by themselves.
+
+Changes older than a day need an explicit refresh:
+
+```mermaid
+flowchart LR
+    reading[(reading)] -->|"policy: last day"| r5[(reading_5m)]
+    reading -->|"policy: last day"| r1[(reading_1h)]
+    sync["just sync-sensors<br/>(recheck)"] -->|"refresh from recheck start"| r5 & r1
+    spikes["just recheck-spikes"] -->|"refresh from since"| r5 & r1
+    manual["just refresh-rollups"] -->|"refresh from since"| r5 & r1
+```
+
+- `just sync-sensors` refreshes both rollups from the earliest recheck, after its
+  transaction (`refresh_continuous_aggregate` refuses to run inside one).
+- `just recheck-spikes <since>` refreshes from `<since>` after rechecking.
+- `just refresh-rollups <since>` for anything else, e.g. a manual flag change or late
+  data older than a day. A [backfill](#backfill) needs `just recheck-spikes <start>`,
+  which includes the refresh.
+
+A refresh recomputes buckets from `reading`. There is no retention yet; once old raw
+data is dropped, refreshes must not reach back past what is still stored, or they
+would delete those rollup rows.
+
+```sh
+# hourly clean average and flag counts of one sensor
+just psql -c "select bucket, n, n_clean, round(avg::numeric, 2) as avg, n_out_of_range, n_spike
+  from reading_1h r join sensor s on s.id = r.sensor_id
+  where (s.site, s.signal) = ('limmat-zurich', 'temperature') order by bucket desc limit 24"
+```
+
 ## Quick start
 
 Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/),
@@ -544,8 +594,9 @@ Run `just` to list all recipes:
 | `just sim [config]` | run the sensor simulator (default `sim.yaml`; edits apply live) |
 | `just backfill [days] [config]` | publish N days (default 14) of simulated history |
 | `just sync-sensors [file]` | write sensor metadata from `sensors.yaml` (or another file) to the DB |
-| `just recheck-spikes <since> [site/signal]` | re-evaluate spike flags from a time on (for data later than the job's 6 h window) |
-| `just jobs` | TimescaleDB background jobs (spike check) and their last runs |
+| `just recheck-spikes <since> [site/signal]` | re-evaluate spike flags from a time on (for data later than the job's 6 h window), then refresh the rollups |
+| `just refresh-rollups <since>` | refresh both rollups from a time on (changes older than their 1-day window) |
+| `just jobs` | TimescaleDB background jobs (spike check, rollup refresh policies) and their last runs |
 | `just ingest` | run the ingest service (MQTT → TimescaleDB) |
 | `just dead-letters` | list the latest rejected uplinks |
 | `just replay-dead-letters` | re-run rejected uplinks through the ingest; deletes the accepted ones |
@@ -601,8 +652,10 @@ just migrate rollback                 # undo the latest
 ```
 
 Never edit a migration that has been applied or committed; add a new one. Some
-TimescaleDB statements refuse to run inside a transaction; mark such a file with
-`-- migrate:up transaction:false`.
+TimescaleDB statements refuse to run inside a transaction (e.g.
+`refresh_continuous_aggregate`). Put such a statement alone in its own file marked
+`-- migrate:up transaction:false`: dbmate sends a file as one request, and Postgres
+runs a request with several statements as a transaction anyway.
 
 ## Repository layout
 

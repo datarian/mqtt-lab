@@ -40,7 +40,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | ChirpStack v4 | — | missing |
 | Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; `reading.sensor_id` references `sensor` |
 | Data-quality checks | `config_flags()`, `spike_check()` + `spike_job` (migrations), `subscriber.py` | out-of-range and no-config bits set on insert; spike bit by a TimescaleDB job (every minute, 6 h window); flatline, gap, drift missing |
-| Rollups / retention | — | missing |
+| Rollups / retention | `reading_5m`, `reading_1h` (migrations), `just refresh-rollups` | continuous aggregates (clean-only avg/min/max, flag counts), real-time, 1-day refresh policies; retention missing |
 | Broker metrics | — | missing |
 
 ## Repository layout
@@ -156,6 +156,10 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
 - The spike bit comes from `spike_check()` only (the `spike_job` TimescaleDB job, the
   sensor sync's recheck, `just recheck-spikes`). Jobs are created in migrations
   (`add_job`), never by hand.
+- Rollups (`reading_5m`, `reading_1h`) aggregate clean readings only (`flag = 0`) plus
+  per-bit flag counts. Anything that changes flags or inserts data older than one day
+  must refresh them (`refresh_continuous_aggregate`, outside a transaction): the sensor
+  sync and `just recheck-spikes` do; otherwise `just refresh-rollups <since>`.
 - `sensor_config` periods are append-only: the sync appends and closes the open period,
   refuses other changes, and rechecks flags from the new period's start.
 - Schema changes only through new dbmate migration files in `db/migrations/`
@@ -163,8 +167,10 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
   applied or committed; never create schema from application code.
 - Each migration has a `-- migrate:down` section that undoes it.
 - TimescaleDB statements that refuse to run in a transaction (e.g. creating a
-  continuous aggregate with data, `refresh_continuous_aggregate`) go in a file marked
-  `-- migrate:up transaction:false`.
+  continuous aggregate with data, `refresh_continuous_aggregate`) go **alone** in a file
+  marked `-- migrate:up transaction:false`: dbmate sends a file as one request, and
+  Postgres runs a multi-statement request as a transaction (see the `fill_rollup_*`
+  migrations).
 - Migrations are committed separately from the code that uses them.
 
 ## Topic notes
@@ -214,21 +220,24 @@ older late data, including every backfill, is rechecked by hand
 
 ### Rollups, retention, late data
 
-- Continuous aggregates over `reading` (e.g. 5 min / 1 h / 1 day: min, max, avg, count,
-  share of flagged readings).
+- Continuous aggregates `reading_5m` and `reading_1h` (decided: clean-only avg/min/max,
+  count, per-bit flag counts; real-time aggregation). A daily level can be added when
+  ranges grow to months.
 - Refresh policy windows (`start_offset`) set how late data can arrive and still be
   folded into rollups automatically. Anything later needs a manual
-  `refresh_continuous_aggregate`. The simulator should produce late messages to show this.
+  `refresh_continuous_aggregate`. Policy window: 1 day (covers the simulator's `late`
+  fault and the spike job's 6 h).
 - Flags change after insert too: a sensor-sync recheck (backdated period or
   retirement) rewrites flags of old readings, and the spike job rewrites bit 4 for
   readings up to 6 h old (older via `just recheck-spikes`). Continuous aggregates
-  record those changes but refresh them only inside their policy window. When the
-  aggregates are built, the sync must call `refresh_continuous_aggregate` from
-  `recheck_from` onwards (it knows that time per sensor), in addition to the
-  late-data refresh.
+  record those changes but refresh them only inside their policy window. The sync
+  refreshes both aggregates from the earliest `recheck_from` after its commit;
+  `just recheck-spikes` refreshes from its `since`.
 - Retention: drop raw chunks after a short period, keep rollups longer. The raw
-  retention period must be longer than the aggregates' refresh window, or late data
-  can be dropped before it is aggregated.
+  retention period must be longer than the aggregates' 1-day refresh window, or late
+  data can be dropped before it is aggregated. Every explicit refresh (sync,
+  `recheck-spikes`, `refresh-rollups`) must then start no earlier than the retention
+  cutoff: refreshing a range whose raw chunks were dropped deletes those rollup buckets.
 - Optional: compression (columnstore) on older raw chunks. Note how it interacts with
   late inserts.
 
@@ -319,9 +328,9 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 
 ### TimescaleDB lifecycle
 - [x] `reading` hypertable on `time`
-- [ ] Continuous aggregates (e.g. 5 min, 1 h, 1 day)
-- [ ] Refresh aggregates from `recheck_from` after a sensor-sync recheck (old flags change outside the policy window)
-- [ ] Refresh policies sized for expected lateness, plus a documented manual refresh for very late data
+- [x] Continuous aggregates (`reading_5m`, `reading_1h`)
+- [x] Refresh aggregates from `recheck_from` after a sensor-sync recheck (old flags change outside the policy window)
+- [x] Refresh policies sized for expected lateness, plus a documented manual refresh for very late data
 - [ ] Retention policy on raw data (longer than the refresh window), longer retention on aggregates
 - [ ] Optional: compression on old raw chunks
 
