@@ -35,10 +35,10 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | TimescaleDB 2.32 (PG16) | `docker-compose.yaml` service `db` | running, data on a volume |
 | Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource provisioned, no dashboards |
 | Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | ChirpStack uplinks → `reading`; invalid uplinks skipped; no persistent session yet |
-| Schema | `db/migrations/` (dbmate) | single `reading` hypertable; applied by `just up` |
+| Schema | `db/migrations/` (dbmate) | `reading` hypertable, `sensor` + `sensor_config`; applied by `just up` |
 | Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage` |
 | ChirpStack v4 | — | missing |
-| Sensor metadata | — | missing |
+| Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; not yet linked to `reading` |
 | Data-quality checks | — | missing (`flag` column exists, never set) |
 | Rollups / retention | — | missing |
 | Broker metrics | — | missing |
@@ -56,8 +56,11 @@ db/migrations/             # schema: dbmate SQL migrations
 src/mqtt_lab/subscriber.py  # MQTT → reading table
 src/mqtt_lab/models.py     # ChirpStack uplink models (message contract)
 src/mqtt_lab/mapping.py    # uplink -> reading rows
+src/mqtt_lab/sensors.py    # sensors.yaml models + sync
+src/mqtt_lab/admin.py      # mqtt-lab-admin CLI
 src/mqtt_lab/sim/          # simulator: config, values, faults, publisher, runner, backfill, cli
 sim.yaml                   # simulator config (hot-reloaded)
+sensors.yaml               # sensor metadata (just sync-sensors)
 tests/                     # pytest
 ```
 
@@ -66,6 +69,7 @@ tests/                     # pytest
 ```sh
 just up                       # broker, db, grafana; applies DB migrations
 uv sync                       # Python deps
+just sync-sensors             # sensor metadata from sensors.yaml -> DB
 just ingest                   # ingest service (runs on the host)
 just watch 'lab/#'            # print broker traffic for a topic filter
 uv run pre-commit install     # once: ruff format + pyright on every commit
@@ -186,6 +190,11 @@ Exact duplicates are dropped.
 | Gap | expected reporting interval (metadata) | windowed; `time_bucket_gapfill` |
 | Drift | reference / co-located sensor or calibration events | correction stored as time-varying offset, applied on read |
 
+Threshold semantics (in `sensor_config`, from `sensors.yaml`): `max_rate` is
+|Δvalue| / Δt in unit per minute between consecutive readings ordered by measured
+time; flatline is max − min over `flatline_window` ≤ `flatline_tolerance`. Checks use
+the config period that covers the reading's measured time (`period @> time`).
+
 Open: a bitmask encoding for `flag`, and where checks run (in the subscriber
 per message vs. scheduled SQL jobs; probably both, split as in the table).
 
@@ -264,6 +273,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [x] ChirpStack uplink parsing via `models` + `mapping`
 - [ ] Store uplink metadata (`deduplicationId`, `fCnt`, receive time) in an `uplink` table, with the idempotency / gap-detection work
 - [ ] Faster ingest (batched inserts) for large backfills
+- [ ] Dead-letter table for rejected uplinks, with replay (PR 5b)
 - [ ] Single entry point: `pyproject.toml` `[project.scripts]` points at the stub
       `mqtt_lab:main`, while the real entry is `src/main.py`
 
@@ -273,7 +283,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [ ] Demonstrate redelivery after ingest outage (persistent session) and after broker restart (persistence)
 
 ### Sensor metadata
-- [ ] `sensor` table: site, signal, unit, valid min/max, expected interval, max rate of change, flatline tolerance, active period
+- [x] `sensor` + `sensor_config` tables (validity periods, all thresholds), `sensors.yaml` + `just sync-sensors`
 - [ ] Calibration/reference events table for drift correction
 - [ ] Link `reading` to sensor metadata (FK or join key)
 
@@ -298,6 +308,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [ ] Dashboard: sensor readings (raw + rollups, flags highlighted, gaps visible)
 - [ ] Dashboard: broker status (clients, msg rates, dropped, stored, published vs. acknowledged)
 - [ ] Provision dashboards as JSON in the repo
+- [ ] Dead-letter panel and alert
 
 ### Project hygiene
 - [x] README with a quick start

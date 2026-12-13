@@ -26,6 +26,7 @@ flowchart LR
     ingest["Ingest service<br/>src/main.py"]
     db[("TimescaleDB")]
     grafana["Grafana"]
+    meta["sensors.yaml<br/>just sync-sensors"]
     sys["Broker metrics<br/>($SYS)"]:::planned
 
     sim -- "application/…/event/up<br/>QoS 1" --> broker
@@ -33,6 +34,7 @@ flowchart LR
     broker -- "application/+/device/+/event/up<br/>QoS 1" --> ingest
     ingest -- "to_readings() →<br/>INSERT … ON CONFLICT DO NOTHING" --> db
     db --> grafana
+    meta -- "sensor, sensor_config" --> db
     broker -. "$SYS topics" .-> sys
     sys -.-> grafana
 
@@ -278,6 +280,78 @@ just psql -c "select prev as gap_start, time as gap_end, time - prev as length
   where time - prev > interval '30 seconds'"
 ```
 
+## Sensor metadata
+
+Every measured series is a **sensor**: one `(site, signal)` pair, for example
+`limmat-zurich / temperature`. Its thresholds live in [`sensors.yaml`](sensors.yaml),
+and `just sync-sensors` writes them to the `sensor` and `sensor_config` tables. The
+data-quality checks (still to come) read them from there. Readings are linked to
+sensors in a later step; for now `reading` still carries `site` and `signal`.
+
+Thresholds change over time (a probe is recalibrated, a range is tightened), so each
+sensor has a list of **validity periods**. A period starts at its `valid_from` and
+ends where the next one starts, or at `retired_at`. Checks use the period that covers
+a reading's measurement time, so re-checking old data gives the same result as when
+it arrived.
+
+```yaml
+- site: limmat-zurich
+  signal: temperature
+  configs:
+    - unit: degC              # first period: no valid_from = since forever
+      valid_min: -5
+      valid_max: 40
+      expected_interval: 60s
+      max_rate: 1.0           # degC per minute
+      flatline_window: 2h
+      flatline_tolerance: 0.01
+    - valid_from: 2026-12-20T00:00:00Z   # recalibrated: complete new entry
+      unit: degC
+      valid_max: 35
+      # ...
+  retired_at: 2027-06-01T00:00:00Z       # optional: ends the last period
+```
+
+| Key | Check | Meaning |
+|---|---|---|
+| `unit` | — | required |
+| `valid_min`, `valid_max` | out-of-range | plausible range |
+| `expected_interval` | gap | how often readings should arrive |
+| `max_rate` | spike | max \|change\| between consecutive readings, in unit per minute |
+| `flatline_window`, `flatline_tolerance` | flatline | flag when max − min over the window is at most the tolerance |
+
+Omit a threshold to skip that check for the sensor. `max_rate` is per minute so it
+holds when the interval changes and after gaps; at short intervals it amplifies noise
+(two readings 30 s apart that differ by 0.2 are a rate of 0.4/min), so pick it with
+the reporting interval in mind.
+
+`just sync-sensors` makes the database match the file in one transaction: each listed
+sensor is created if new and its periods are replaced by the file's. Running it twice
+changes nothing. A sensor that is in the database but no longer in the file is left
+unchanged and reported as a warning: removing a line from the YAML never erases
+history. Retire a sensor with `retired_at` instead.
+
+```mermaid
+erDiagram
+    sensor ||--o{ sensor_config : "validity periods"
+    sensor {
+        serial id PK
+        text site "unique with signal"
+        text signal
+    }
+    sensor_config {
+        int sensor_id FK
+        tstzrange period "no overlaps per sensor"
+        text unit
+        float valid_min
+        float valid_max
+        interval expected_interval
+        float max_rate "unit per minute"
+        interval flatline_window
+        float flatline_tolerance
+    }
+```
+
 ## Quick start
 
 Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/),
@@ -286,6 +360,7 @@ Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/
 ```sh
 just up          # Mosquitto :1883, TimescaleDB :5432, Grafana :3000, applies DB migrations
 uv sync
+just sync-sensors  # sensor metadata from sensors.yaml -> DB
 just ingest      # terminal 1: MQTT -> TimescaleDB
 just sim         # terminal 2: live simulated sensors
 just backfill 1  # optional: one day of history (12,960 rows with the example sim.yaml)
@@ -301,6 +376,7 @@ Run `just` to list all recipes:
 | `just logs [service…]` | follow container logs |
 | `just sim [config]` | run the sensor simulator (default `sim.yaml`; edits apply live) |
 | `just backfill [days] [config]` | publish N days (default 14) of simulated history |
+| `just sync-sensors [file]` | write sensor metadata from `sensors.yaml` (or another file) to the DB |
 | `just ingest` | run the ingest service (MQTT → TimescaleDB) |
 | `just watch [topic]` | print broker messages matching a topic filter (default `#`) |
 | `just psql` | psql shell on the database |
@@ -369,8 +445,11 @@ db/migrations/              database schema (dbmate SQL migrations)
 src/mqtt_lab/subscriber.py  MQTT → reading table
 src/mqtt_lab/models.py      ChirpStack uplink models (message contract)
 src/mqtt_lab/mapping.py     uplink → reading rows
+src/mqtt_lab/sensors.py     sensors.yaml models + sync into sensor / sensor_config
+src/mqtt_lab/admin.py       mqtt-lab-admin CLI (sync-sensors)
 src/mqtt_lab/sim/           sensor simulator (config, values, publisher, run loop, CLI)
 sim.yaml                    simulator config
+sensors.yaml                sensor metadata (units, thresholds, validity periods)
 tests/                      pytest suite
 AGENTS.md                   conventions, design notes, task list
 .pre-commit-config.yaml     ruff format + pyright on every commit
