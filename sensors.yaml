@@ -1,0 +1,94 @@
+# Sensor metadata: one entry per (site, signal). Apply with `just sync-sensors`;
+# the sensor and sensor_config tables then match this file exactly.
+#
+# configs: validity periods. The first entry may omit valid_from (= since forever);
+# each later entry starts a new period and ends the previous one. Every entry is
+# complete: nothing is inherited from the entry before.
+# retired_at (optional) ends the last period.
+#
+# Thresholds (all optional except unit; omit one to skip that check):
+#   valid_min / valid_max   out-of-range
+#   expected_interval       gap detection, <int><s|m|h|d>
+#   max_rate                spike: max |change| per minute, in unit/min
+#   flatline_window         flatline: max - min over this window ...
+#   flatline_tolerance      ... at most this much (set both or neither)
+sensors:
+  - site: limmat-zurich
+    signal: temperature
+    configs:
+      - unit: degC
+        valid_min: -5
+        valid_max: 40
+        expected_interval: 60s
+        max_rate: 1.0
+        flatline_window: 2h
+        flatline_tolerance: 0.01
+      # A recalibration on 2026-12-20 would add a second period:
+      # - valid_from: 2026-12-20T00:00:00Z
+      #   unit: degC
+      #   valid_min: -5
+      #   valid_max: 35
+      #   expected_interval: 60s
+      #   max_rate: 1.0
+      #   flatline_window: 2h
+      #   flatline_tolerance: 0.01
+  - site: limmat-zurich
+    signal: conductivity
+    configs:
+      - unit: uS/cm
+        valid_min: 50
+        valid_max: 1500
+        expected_interval: 60s
+        max_rate: 50
+        flatline_window: 2h
+        flatline_tolerance: 1
+  - site: limmat-zurich
+    signal: ph
+    configs:
+      - unit: pH
+        valid_min: 6
+        valid_max: 10
+        expected_interval: 60s
+        max_rate: 0.2
+        flatline_window: 2h
+        flatline_tolerance: 0.005
+  - site: aare-bern
+    signal: temperature
+    configs:
+      - unit: degC
+        valid_min: -5
+        valid_max: 40
+        expected_interval: 60s
+        max_rate: 1.0
+        flatline_window: 2h
+        flatline_tolerance: 0.01
+  - site: aare-bern
+    signal: conductivity
+    configs:
+      - unit: uS/cm
+        valid_min: 50
+        valid_max: 1500
+        expected_interval: 60s
+        max_rate: 50
+        flatline_window: 2h
+        flatline_tolerance: 1
+  - site: greifensee
+    signal: temperature
+    configs:
+      - unit: degC
+        valid_min: -5
+        valid_max: 40
+        expected_interval: 30s
+        max_rate: 1.0
+        flatline_window: 2h
+        flatline_tolerance: 0.01
+  - site: greifensee
+    signal: dissolved_oxygen
+    configs:
+      - unit: mg/L
+        valid_min: 0
+        valid_max: 20
+        expected_interval: 30s
+        max_rate: 2.0
+        flatline_window: 2h
+        flatline_tolerance: 0.01
