@@ -161,7 +161,9 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
 - Rollups (`reading_5m`, `reading_1h`) aggregate clean readings only (`flag = 0`) plus
   per-bit flag counts. Anything that changes flags or inserts data older than one day
   must refresh them (`refresh_continuous_aggregate`, outside a transaction): the sensor
-  sync and `just recheck-spikes` do; otherwise `just refresh-rollups <since>`.
+  sync and `just recheck-spikes` do; otherwise `just refresh-rollups <since>`. All three
+  round the start down to the full hour (a refresh skips buckets only partly inside its
+  window).
 - `sensor_config` periods are append-only: the sync appends and closes the open period,
   refuses other changes, and rechecks flags from the new period's start.
 - Schema changes only through new dbmate migration files in `db/migrations/`
@@ -240,6 +242,7 @@ older late data, including every backfill, is rechecked by hand
   data can be dropped before it is aggregated. Every explicit refresh (sync,
   `recheck-spikes`, `refresh-rollups`) must then start no earlier than the retention
   cutoff: refreshing a range whose raw chunks were dropped deletes those rollup buckets.
+  The cap applies to the rounded start.
 - Optional: compression (columnstore) on older raw chunks. Note how it interacts with
   late inserts.
 

@@ -565,6 +565,10 @@ flowchart LR
   data older than a day. A [backfill](#backfill) needs `just recheck-spikes <start>`,
   which includes the refresh.
 
+Every explicit refresh starts at the full hour before the given time:
+`refresh_continuous_aggregate` recomputes only buckets that lie entirely inside its
+window, so a start in the middle of a bucket would leave that bucket stale.
+
 A refresh recomputes buckets from `reading`. There is no retention yet; once old raw
 data is dropped, refreshes must not reach back past what is still stored, or they
 would delete those rollup rows.
