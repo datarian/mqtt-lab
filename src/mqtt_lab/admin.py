@@ -9,7 +9,7 @@ import yaml
 from pydantic import ValidationError
 
 from mqtt_lab.db import create_db_connection
-from mqtt_lab.sensors import load_sensors, sync_sensors
+from mqtt_lab.sensors import PeriodConflict, load_sensors, sync_sensors
 from mqtt_lab.subscriber import replay_dead_letters
 
 log = logging.getLogger(__name__)
@@ -57,6 +57,8 @@ def main(argv: list[str] | None = None) -> None:
             _replay_dead_letters()
     except FileNotFoundError as e:
         parser.exit(2, f"error: sensors file not found: {e.filename}\n")
+    except PeriodConflict as e:
+        parser.exit(2, f"error: {e}\n")
     except (ValidationError, yaml.YAMLError) as e:
         parser.exit(2, f"error: invalid sensors file {args.file}:\n{e}\n")
     except psycopg.OperationalError as e:

@@ -168,14 +168,16 @@ def plan_periods(stored: list[PeriodRow], wanted: list[PeriodRow]) -> PeriodPlan
 class SyncResult:
     sensors: int
     new: int
-    periods: int
+    appended: int
+    flags_changed: int
     not_in_file: list[tuple[str, str]]
 
     def summary(self) -> str:
         missing = ", ".join(f"{s}/{g}" for s, g in self.not_in_file) or "none"
         return (
             f"{self.sensors} sensors ({self.new} new), "
-            f"{self.periods} config periods written; not in file: {missing}"
+            f"{self.appended} config periods appended, "
+            f"{self.flags_changed} flags changed by recheck; not in file: {missing}"
         )
 
 
@@ -189,14 +191,35 @@ _INSERT_CONFIG = (
     "expected_interval, max_rate, flatline_window, flatline_tolerance) "
     "VALUES (%s, tstzrange(%s, %s), %s, %s, %s, %s, %s, %s, %s)"  # NULL bound = unbounded
 )
+_SELECT_PERIODS = (
+    "SELECT lower(period), upper(period), unit, valid_min, valid_max, "
+    "expected_interval, max_rate, flatline_window, flatline_tolerance "
+    "FROM sensor_config WHERE sensor_id = %s ORDER BY lower(period) NULLS FIRST"
+)
+_CLOSE_PERIOD = (
+    "UPDATE sensor_config SET period = tstzrange(lower(period), %s) "
+    "WHERE sensor_id = %s AND upper_inf(period)"
+)
+# Recompute the config-based bits (1 out_of_range, 2 no_config) from `since` onwards;
+# other bits stay. rowcount = flags that actually changed.
+# Rollups: continuous aggregates refresh automatically only inside their policy
+# window, so once they exist, the sync must also refresh them from `since` onwards.
+_RECHECK = (
+    "UPDATE reading SET flag = (flag & ~3) | config_flags(sensor_id, time, value) "
+    "WHERE sensor_id = %(sensor_id)s "
+    "AND time >= coalesce(%(since)s, '-infinity'::timestamptz) "
+    "AND flag <> ((flag & ~3) | config_flags(sensor_id, time, value))"
+)
 
 
 def sync_sensors(conn: psycopg.Connection, sensors: SensorsFile) -> SyncResult:
-    """Make the listed sensors' periods match the file, in one transaction.
+    """Append the file's new periods and recheck affected flags, in one transaction.
 
-    Sensors in the DB but not in the file are left unchanged and reported.
+    Stored periods are never changed (only the open one may be closed); any other
+    difference raises PeriodConflict and rolls everything back. Sensors in the DB
+    but not in the file are left unchanged and reported.
     """
-    new = periods = 0
+    new = appended = flags_changed = 0
     with conn.transaction(), conn.cursor() as cur:
         for sensor in sensors.sensors:
             cur.execute(_UPSERT_SENSOR, (sensor.site, sensor.signal))
@@ -204,25 +227,22 @@ def sync_sensors(conn: psycopg.Connection, sensors: SensorsFile) -> SyncResult:
             assert row is not None  # RETURNING always yields the row
             sensor_id, inserted = row
             new += inserted
-            cur.execute("DELETE FROM sensor_config WHERE sensor_id = %s", (sensor_id,))
-            rows = [
-                (
-                    sensor_id,
-                    lower,
-                    upper,
-                    c.unit,
-                    c.valid_min,
-                    c.valid_max,
-                    c.expected_interval,
-                    c.max_rate,
-                    c.flatline_window,
-                    c.flatline_tolerance,
+            cur.execute(_SELECT_PERIODS, (sensor_id,))
+            stored = [PeriodRow(*r) for r in cur.fetchall()]
+            try:
+                plan = plan_periods(stored, period_rows(sensor))
+            except PeriodConflict as e:
+                raise PeriodConflict(f"{sensor.site}/{sensor.signal}: {e}") from e
+            if plan.close_at is not None:
+                cur.execute(_CLOSE_PERIOD, (plan.close_at, sensor_id))
+            cur.executemany(_INSERT_CONFIG, [(sensor_id, *p) for p in plan.append])
+            appended += len(plan.append)
+            if plan.changed:  # after close/append, so config_flags sees the new periods
+                cur.execute(
+                    _RECHECK, {"sensor_id": sensor_id, "since": plan.recheck_from}
                 )
-                for lower, upper, c in sensor.periods()
-            ]
-            cur.executemany(_INSERT_CONFIG, rows)
-            periods += len(rows)
+                flags_changed += cur.rowcount
         cur.execute("SELECT site, signal FROM sensor ORDER BY site, signal")
         listed = {(s.site, s.signal) for s in sensors.sensors}
         not_in_file = [row for row in cur.fetchall() if row not in listed]
-    return SyncResult(len(sensors.sensors), new, periods, not_in_file)
+    return SyncResult(len(sensors.sensors), new, appended, flags_changed, not_in_file)

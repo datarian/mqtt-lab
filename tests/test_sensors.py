@@ -181,11 +181,12 @@ def test_changes_to_stored_periods_are_refused(stored, wanted):
 
 
 class FakeCursor:
-    """Records statements; emulates the sensor upsert and the sensor listing."""
+    """Records statements; emulates upsert, period listing, sensor listing, recheck."""
 
     def __init__(self, conn: "FakeConn") -> None:
         self.conn = conn
         self.result: list[tuple] = []
+        self.rowcount = 0
 
     def __enter__(self) -> "FakeCursor":
         return self
@@ -193,15 +194,19 @@ class FakeCursor:
     def __exit__(self, *exc) -> None:
         pass
 
-    def execute(self, query: str, params: tuple = ()) -> None:
+    def execute(self, query: str, params: tuple | dict = ()) -> None:
         assert self.conn.in_transaction, "statement outside the transaction"
         self.conn.statements.append((query, params))
         if query.startswith("INSERT INTO sensor ("):
             new = params not in self.conn.sensors
             sensor_id = self.conn.sensors.setdefault(params, len(self.conn.sensors) + 1)
             self.result = [(sensor_id, new)]
+        elif query.startswith("SELECT lower(period)"):
+            self.result = list(self.conn.periods.get(params[0], []))
         elif query.startswith("SELECT site, signal FROM sensor"):
             self.result = sorted(self.conn.sensors)
+        elif query.startswith("UPDATE reading"):
+            self.rowcount = self.conn.recheck_rowcount
 
     def executemany(self, query: str, params_seq: list[tuple]) -> None:
         for params in params_seq:
@@ -215,9 +220,16 @@ class FakeCursor:
 
 
 class FakeConn:
-    def __init__(self, sensors: tuple | list = ()) -> None:
+    def __init__(
+        self,
+        sensors: tuple | list = (),
+        periods: dict[int, list[PeriodRow]] | None = None,
+        recheck_rowcount: int = 0,
+    ) -> None:
         self.sensors = {key: i for i, key in enumerate(sensors, start=1)}
-        self.statements: list[tuple[str, tuple]] = []
+        self.periods = periods or {}
+        self.recheck_rowcount = recheck_rowcount
+        self.statements: list[tuple[str, tuple | dict]] = []
         self.in_transaction = False
 
     @contextmanager
@@ -232,63 +244,107 @@ class FakeConn:
         return FakeCursor(self)
 
 
-DELETE_CONFIGS = "DELETE FROM sensor_config WHERE sensor_id = %s"
+def _kinds(conn: FakeConn) -> list[str]:
+    """Statement kinds in order, e.g. ['upsert', 'periods', 'insert', 'recheck', 'list']."""
+    kinds = {
+        "INSERT INTO sensor (": "upsert",
+        "SELECT lower(period)": "periods",
+        "UPDATE sensor_config": "close",
+        "INSERT INTO sensor_config": "insert",
+        "UPDATE reading": "recheck",
+        "SELECT site, signal": "list",
+    }
+    return [
+        next(kind for prefix, kind in kinds.items() if q.startswith(prefix))
+        for q, _ in conn.statements
+    ]
 
 
-def _config_rows(conn: FakeConn) -> list[tuple]:
-    return [p for q, p in conn.statements if q.startswith("INSERT INTO sensor_config")]
+def _file(*sensors: dict) -> SensorsFile:
+    return SensorsFile.model_validate({"sensors": list(sensors)})
 
 
-def test_sync_writes_one_row_per_period_inside_a_transaction():
-    conn = FakeConn()
-    sensors = SensorsFile.model_validate(
-        {
-            "sensors": [
-                _sensor(
-                    _config(),
-                    _config(valid_from=T1, valid_max=35, expected_interval="60s"),
-                )
-            ]
-        }
+def test_first_sync_appends_periods_and_rechecks_all_readings():
+    conn = FakeConn(recheck_rowcount=5)
+    sensors = _file(
+        _sensor(_config(valid_max=40), _config(valid_from=T1, valid_max=35))
     )
 
     result = sync_sensors(conn, sensors)  # FakeCursor asserts the transaction
 
-    assert _config_rows(conn) == [
-        (1, None, T1, "degC", None, None, None, None, None, None),
-        (1, T1, None, "degC", None, 35.0, timedelta(seconds=60), None, None, None),
+    assert _kinds(conn) == ["upsert", "periods", "insert", "insert", "recheck", "list"]
+    inserts = [
+        p for q, p in conn.statements if q.startswith("INSERT INTO sensor_config")
     ]
-    assert result == SyncResult(sensors=1, new=1, periods=2, not_in_file=[])
-
-
-def test_sync_replaces_the_periods_of_an_existing_sensor():
-    conn = FakeConn(sensors=[("s", "temperature")])
-
-    result = sync_sensors(conn, SensorsFile.model_validate({"sensors": [_sensor()]}))
-
-    delete = conn.statements.index((DELETE_CONFIGS, (1,)))
-    first_insert = next(
-        i
-        for i, (q, _) in enumerate(conn.statements)
-        if q.startswith("INSERT INTO sensor_config")
+    assert inserts == [
+        (1, None, T1, "degC", None, 40.0, None, None, None, None),
+        (1, T1, None, "degC", None, 35.0, None, None, None, None),
+    ]
+    [recheck] = [p for q, p in conn.statements if q.startswith("UPDATE reading")]
+    assert recheck == {"sensor_id": 1, "since": None}
+    assert result == SyncResult(
+        sensors=1, new=1, appended=2, flags_changed=5, not_in_file=[]
     )
-    assert delete < first_insert
-    assert result.new == 0
+
+
+def test_unchanged_sync_writes_nothing():
+    stored = period_rows(SensorEntry.model_validate(_sensor()))
+    conn = FakeConn(sensors=[("s", "temperature")], periods={1: stored})
+
+    result = sync_sensors(conn, _file(_sensor()))
+
+    assert _kinds(conn) == ["upsert", "periods", "list"]
+    assert result == SyncResult(
+        sensors=1, new=0, appended=0, flags_changed=0, not_in_file=[]
+    )
+
+
+def test_new_period_closes_the_open_one_then_rechecks_from_its_start():
+    stored = period_rows(SensorEntry.model_validate(_sensor()))
+    conn = FakeConn(
+        sensors=[("s", "temperature")], periods={1: stored}, recheck_rowcount=3
+    )
+
+    result = sync_sensors(
+        conn, _file(_sensor(_config(), _config(valid_from=T1, valid_max=35)))
+    )
+
+    assert _kinds(conn) == ["upsert", "periods", "close", "insert", "recheck", "list"]
+    [close] = [p for q, p in conn.statements if q.startswith("UPDATE sensor_config")]
+    assert close == (T1, 1)
+    [recheck] = [p for q, p in conn.statements if q.startswith("UPDATE reading")]
+    assert recheck == {"sensor_id": 1, "since": T1}
+    assert (result.appended, result.flags_changed) == (1, 3)
+
+
+def test_conflict_names_the_sensor_and_writes_nothing_more():
+    stored = period_rows(SensorEntry.model_validate(_sensor()))
+    conn = FakeConn(sensors=[("s", "temperature")], periods={1: stored})
+
+    with pytest.raises(
+        PeriodConflict, match="s/temperature: stored period starting -infinity"
+    ):
+        sync_sensors(conn, _file(_sensor(_config(valid_max=35))))
+
+    assert _kinds(conn) == ["upsert", "periods"]
+    assert not conn.in_transaction  # the transaction block was left (rolled back)
 
 
 def test_sync_leaves_sensors_missing_from_the_file_alone():
     conn = FakeConn(sensors=[("old-site", "ph")])  # id 1
 
-    result = sync_sensors(conn, SensorsFile.model_validate({"sensors": [_sensor()]}))
+    result = sync_sensors(conn, _file(_sensor()))
 
     assert result.not_in_file == [("old-site", "ph")]
-    assert (DELETE_CONFIGS, (1,)) not in conn.statements
-    assert (DELETE_CONFIGS, (2,)) in conn.statements
+    assert all(
+        p[0] != 1 for q, p in conn.statements if q.startswith("SELECT lower(period)")
+    )
 
 
 def test_sync_result_summary():
-    result = SyncResult(sensors=7, new=2, periods=9, not_in_file=[("old", "ph")])
+    result = SyncResult(7, 2, 1, 41, [("old", "ph")])
     assert result.summary() == (
-        "7 sensors (2 new), 9 config periods written; not in file: old/ph"
+        "7 sensors (2 new), 1 config periods appended, 41 flags changed by recheck; "
+        "not in file: old/ph"
     )
-    assert SyncResult(1, 0, 1, []).summary().endswith("not in file: none")
+    assert SyncResult(1, 0, 0, 0, []).summary().endswith("not in file: none")
