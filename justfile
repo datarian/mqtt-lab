@@ -18,6 +18,10 @@ logs *services:
 ingest:
     uv run python src/main.py
 
+# Run the test suite
+test *args:
+    uv run pytest {{args}}
+
 # Print every message on the broker matching a topic filter
 watch topic='#':
     docker compose exec mosquitto mosquitto_sub -v -t '{{topic}}'

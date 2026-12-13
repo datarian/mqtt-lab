@@ -11,6 +11,7 @@ dependencies = [
     "orjson>=3.13.0",
     "paho-mqtt>=2.2.0",
     "psycopg[binary]>=3.3.10",
+    "pydantic>=2.11,<3",
 ]
 
 [project.scripts]
@@ -24,6 +25,7 @@ build-backend = "uv_build"
 dev = [
     "pre-commit>=4.7.0",
     "pyright>=1.1.414",
+    "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
 
@@ -31,3 +33,6 @@ dev = [
 include = ["src"]
 venvPath = "."
 venv = ".venv"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
