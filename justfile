@@ -36,6 +36,10 @@ sim config='sim.yaml':
 backfill days='14' config='sim.yaml':
     uv run mqtt-lab-sim backfill --days {{days}} --config {{config}}
 
+# Make sensor metadata in the DB match a sensors file (default sensors.yaml)
+sync-sensors file='sensors.yaml':
+    uv run mqtt-lab-admin sync-sensors --file {{file}}
+
 # Run the test suite
 test *args:
     uv run pytest {{args}}
