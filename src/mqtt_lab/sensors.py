@@ -215,12 +215,14 @@ _SPIKE_RECHECK = (
     "'infinity', %(sensor_id)s)"
 )
 # Rollups refresh automatically only inside their 1-day policy window, so after a
-# recheck they are refreshed from its start (NULL = from the beginning). Must run
-# outside a transaction. Once raw retention exists, the start must be capped at the
-# retention cutoff: refreshing over dropped raw data deletes those rollup buckets.
+# recheck they are refreshed from its start (NULL = from the beginning), rounded down
+# to the full hour: a refresh recomputes only buckets entirely inside its window.
+# Must run outside a transaction. Once raw retention exists, the rounded start must be
+# capped at the retention cutoff: refreshing over dropped raw data deletes those
+# rollup buckets.
 _REFRESH_ROLLUPS = (
-    "CALL refresh_continuous_aggregate('reading_5m', %s::timestamptz, NULL)",
-    "CALL refresh_continuous_aggregate('reading_1h', %s::timestamptz, NULL)",
+    "CALL refresh_continuous_aggregate('reading_5m', time_bucket('1 hour', %s::timestamptz), NULL)",
+    "CALL refresh_continuous_aggregate('reading_1h', time_bucket('1 hour', %s::timestamptz), NULL)",
 )
 
 

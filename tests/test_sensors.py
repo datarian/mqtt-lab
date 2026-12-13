@@ -418,3 +418,15 @@ def test_sync_result_summary():
         "not in file: old/ph"
     )
     assert SyncResult(1, 0, 0, 0, []).summary().endswith("not in file: none")
+
+
+def test_refreshes_start_at_the_full_hour():
+    # refresh_continuous_aggregate skips buckets only partly inside its window
+    stored = period_rows(SensorEntry.model_validate(_sensor()))
+    conn = FakeConn(sensors=[("s", "temperature")], periods={1: stored})
+
+    sync_sensors(conn, _file(_sensor(_config(), _config(valid_from=T1))))
+
+    refresh_calls = [q for q, _ in conn.statements if q.startswith("CALL")]
+    assert len(refresh_calls) == 2
+    assert all("time_bucket('1 hour', %s::timestamptz)" in q for q in refresh_calls)
