@@ -3,10 +3,16 @@ from datetime import timedelta
 import pytest
 from pydantic import ValidationError
 
-from mqtt_lab.sim.config import DeviceConfig, SignalConfig
+from mqtt_lab.sim.config import DeviceConfig, OutOfRangeFault, SignalConfig
 from datetime import UTC, datetime
 
-from mqtt_lab.sim.faults import duplicate_count, fault_rng, late_delay, plan_reading
+from mqtt_lab.sim.faults import (
+    apply_value_faults,
+    duplicate_count,
+    fault_rng,
+    late_delay,
+    plan_reading,
+)
 from mqtt_lab.sim.values import device_rng
 
 
@@ -153,3 +159,86 @@ def test_late_reading_gets_release_time_after_delay():
     reading, _ = plan_reading(device, T0, device_rng(1, "d"), fault_rng(1, "d"), None)
     assert reading is not None
     assert reading.release_at == T0 + timedelta(minutes=2)
+
+
+def _two_signals(temperature_faults: dict | None = None) -> DeviceConfig:
+    temperature: dict = {"base": 12.0, "noise": 0.1}
+    if temperature_faults is not None:
+        temperature["faults"] = temperature_faults
+    return DeviceConfig.model_validate(
+        {
+            "dev_eui": "0004a30b001a2b3c",
+            "name": "probe",
+            "site": "site-a",
+            "interval": "60s",
+            "signals": {
+                "temperature": temperature,
+                "conductivity": {"base": 350, "noise": 5},
+            },
+        }
+    )
+
+
+def _values(device: DeviceConfig) -> dict[str, float]:
+    reading, _ = plan_reading(device, T0, device_rng(1, "d"), fault_rng(1, "d"), None)
+    assert reading is not None
+    return reading.values
+
+
+def test_signals_have_no_value_faults_by_default():
+    assert SignalConfig(base=1.0).faults.out_of_range is None
+
+
+def test_out_of_range_fault_is_parsed():
+    signal = SignalConfig.model_validate(
+        {"base": 1.0, "faults": {"out_of_range": {"p": 0.1, "value": -999}}}
+    )
+    assert signal.faults.out_of_range == OutOfRangeFault(p=0.1, value=-999.0)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"p": 1.5, "value": -999},
+        {"p": -0.1, "value": -999},
+        {"p": 0.1},
+        {"p": 0.1, "value": -999, "valu": 1},
+    ],
+)
+def test_invalid_out_of_range_fault_is_rejected(fault):
+    with pytest.raises(ValidationError):
+        SignalConfig.model_validate({"base": 1.0, "faults": {"out_of_range": fault}})
+
+
+def test_out_of_range_replaces_only_the_configured_signal():
+    clean = _values(_two_signals())
+    faulty = _values(_two_signals({"out_of_range": {"p": 1.0, "value": -999}}))
+    assert faulty == {"temperature": -999.0, "conductivity": clean["conductivity"]}
+
+
+def test_out_of_range_with_p_zero_changes_nothing():
+    clean = _values(_two_signals())
+    assert _values(_two_signals({"out_of_range": {"p": 0.0, "value": -999}})) == clean
+
+
+def test_value_faults_draw_only_when_configured():
+    values = {"temperature": 12.0, "conductivity": 350.0}
+
+    untouched = fault_rng(1, "d")
+    apply_value_faults(_two_signals(), dict(values), untouched)
+    assert untouched.random() == fault_rng(1, "d").random()  # nothing drawn
+
+    drawn = fault_rng(1, "d")
+    apply_value_faults(
+        _two_signals({"out_of_range": {"p": 0.0, "value": -999}}), dict(values), drawn
+    )
+    assert drawn.random() != fault_rng(1, "d").random()  # one draw for temperature
+
+
+def test_lost_readings_draw_no_value_faults():
+    device = _two_signals({"out_of_range": {"p": 1.0, "value": -999}})
+    faults = fault_rng(1, "d")
+    until = T0 + timedelta(minutes=5)
+    reading, _ = plan_reading(device, T0, device_rng(1, "d"), faults, until)
+    assert reading is None
+    assert faults.random() == fault_rng(1, "d").random()

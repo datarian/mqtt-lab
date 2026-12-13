@@ -52,6 +52,16 @@ def lost_uses_fcnt(device: DeviceConfig) -> bool:
     return outage is not None and outage.mode == "lost"
 
 
+def apply_value_faults(
+    device: DeviceConfig, values: dict[str, float], rng: random.Random
+) -> None:
+    """Replace values per signal value fault. Draws only for configured faults."""
+    for name, signal in device.signals.items():
+        fault = signal.faults.out_of_range
+        if fault is not None and rng.random() < fault.p:
+            values[name] = fault.value
+
+
 def plan_reading(
     device: DeviceConfig,
     t: datetime,
@@ -72,6 +82,7 @@ def plan_reading(
         until = t + outage.duration
         log.info("%s: outage (%s) from %s until %s", device.name, outage.mode, t, until)
         return None, until
+    apply_value_faults(device, values, faults)
     copies = duplicate_count(device, faults)
     delay = late_delay(device, faults)
     return Pending(t + delay if delay else t, t, values, copies), None

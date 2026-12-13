@@ -37,11 +37,23 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class OutOfRangeFault(_Strict):
+    """With probability `p`, report `value` instead of the simulated reading."""
+
+    p: float = Field(ge=0, le=1)
+    value: float  # e.g. -999, a typical sensor error code
+
+
+class ValueFaults(_Strict):
+    out_of_range: OutOfRangeFault | None = None
+
+
 class SignalConfig(_Strict):
     base: float
     daily_amplitude: float = 0.0
     noise: float = Field(default=0.0, ge=0)
     decimals: int = Field(default=2, ge=0)
+    faults: ValueFaults = Field(default_factory=ValueFaults)
 
 
 class DuplicateFault(_Strict):
