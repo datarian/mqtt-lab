@@ -91,9 +91,10 @@ def test_store_uplink_inserts_one_row_per_signal(uplink_json):
         c for c in conn.calls if c[0].startswith("INSERT INTO reading")
     ]
     assert "ON CONFLICT DO NOTHING" in query
+    assert "config_flags(%(sensor_id)s, %(time)s, %(value)s)" in query
     assert params == [
-        (measured_at, 1, 12.31),
-        (measured_at, 2, 352.0),
+        {"time": measured_at, "sensor_id": 1, "value": 12.31},
+        {"time": measured_at, "sensor_id": 2, "value": 352.0},
     ]
     assert inserted == 2
 
@@ -217,7 +218,7 @@ def test_partial_uplink_stores_known_readings_and_dead_letters_the_uplink(uplink
     )  # type: ignore[arg-type]
 
     [rows] = _readings(conn)
-    assert [(sensor_id, value) for _, sensor_id, value in rows] == [
+    assert [(row["sensor_id"], row["value"]) for row in rows] == [
         (1, 12.31),
         (2, 352.0),
     ]

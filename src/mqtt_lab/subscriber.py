@@ -17,7 +17,9 @@ log = logging.getLogger(__name__)
 UPLINK_TOPIC = "application/+/device/+/event/up"  # all applications, all devices
 
 _INSERT = (
-    "INSERT INTO reading (time, sensor_id, value) VALUES (%s, %s, %s) "
+    "INSERT INTO reading (time, sensor_id, value, flag) "
+    "VALUES (%(time)s, %(sensor_id)s, %(value)s, "
+    "config_flags(%(sensor_id)s, %(time)s, %(value)s)) "  # quality bits, see migration
     "ON CONFLICT DO NOTHING"  # idempotent: duplicates hit the primary key
 )
 _INSERT_DEAD_LETTER = (
@@ -75,7 +77,7 @@ def store_uplink(
         if sensor_id is None:
             unknown.append(f"{r.site}/{r.signal}")
         else:
-            rows.append((r.time, sensor_id, r.value))
+            rows.append({"time": r.time, "sensor_id": sensor_id, "value": r.value})
     inserted = 0
     if rows:
         with conn.cursor() as cur:
