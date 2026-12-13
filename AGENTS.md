@@ -38,7 +38,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Schema | `db/migrations/` (dbmate) | `reading` hypertable, `sensor` + `sensor_config`, `dead_letter`; applied by `just up` |
 | Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage` |
 | ChirpStack v4 | — | missing |
-| Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; not yet linked to `reading` |
+| Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; `reading.sensor_id` references `sensor` |
 | Data-quality checks | — | missing (`flag` column exists, never set) |
 | Rollups / retention | — | missing |
 | Broker metrics | — | missing |
@@ -147,7 +147,7 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
 ### Database
 
 - Raw readings live in the `reading` hypertable, partitioned on `time`.
-  Primary key `(site, signal, time)`.
+  Primary key `(sensor_id, time)`; `sensor_id` references `sensor`.
 - Treat raw readings as **immutable**: quality flags and corrections go in their own
   columns or tables, never overwrite `value`. *(Proposed; confirm with the owner.)*
 - Schema changes only through new dbmate migration files in `db/migrations/`
@@ -163,7 +163,7 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
 
 ### Idempotency
 
-**Now:** natural key `(site, signal, time)` plus `INSERT ... ON CONFLICT DO NOTHING`.
+**Now:** natural key `(sensor_id, time)` plus `INSERT ... ON CONFLICT DO NOTHING`.
 Exact duplicates are dropped.
 
 **Gaps to address:**
@@ -286,7 +286,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 ### Sensor metadata
 - [x] `sensor` + `sensor_config` tables (validity periods, all thresholds), `sensors.yaml` + `just sync-sensors`
 - [ ] Calibration/reference events table for drift correction
-- [ ] Link `reading` to sensor metadata (FK or join key)
+- [x] Link `reading` to sensor metadata (`reading.sensor_id` → `sensor`)
 
 ### Data quality
 - [ ] Flag bitmask definition (open decision 4)

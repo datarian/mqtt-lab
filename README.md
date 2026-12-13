@@ -32,7 +32,7 @@ flowchart LR
     sim -- "application/…/event/up<br/>QoS 1" --> broker
     cs -. "same topic + format,<br/>replaces the simulator later" .-> broker
     broker -- "application/+/device/+/event/up<br/>QoS 1" --> ingest
-    ingest -- "to_readings() →<br/>INSERT … ON CONFLICT DO NOTHING" --> db
+    ingest -- "to_readings() + sensor_id lookup →<br/>INSERT … ON CONFLICT DO NOTHING" --> db
     db --> grafana
     meta -- "sensor, sensor_config" --> db
     broker -. "$SYS topics" .-> sys
@@ -81,9 +81,9 @@ flowchart TB
 
 The ingest subscribes (in `on_connect`, so it resubscribes after a reconnect) to every
 uplink, validates it against the message contract, and inserts one row per signal.
-Uplinks it can't accept (bad JSON, missing `site` tag or decoded `object`) are logged
-and stored in the `dead_letter` table (see [Dead letters](#dead-letters)). Duplicates (QoS 1 redelivery, retransmissions) hit the primary key
-`(site, signal, time)` and are logged as `0 rows inserted`.
+Uplinks it can't accept (bad JSON, missing `site` tag or decoded `object`, unknown
+sensor) are logged and stored in the `dead_letter` table (see [Dead letters](#dead-letters)). Duplicates (QoS 1 redelivery, retransmissions) hit the primary key
+`(sensor_id, time)` and are logged as `0 rows inserted`.
 
 ```mermaid
 sequenceDiagram
@@ -102,7 +102,7 @@ sequenceDiagram
         I->>D: INSERT dead_letter (topic, raw payload, reason, detail)
     end
     I-->>B: PUBACK
-    Note over I,D: Duplicates with the same (site, signal, time)<br/>are dropped by the primary key
+    Note over I,D: Duplicates with the same (sensor_id, time)<br/>are dropped by the primary key
 ```
 
 The broker queues up to 100,000 messages per subscriber (`max_queued_messages` in
@@ -120,9 +120,14 @@ ingest path again.
 |---|---|
 | `invalid_payload` | not JSON, or doesn't match the [message contract](#message-contract) |
 | `unmappable` | valid uplink without a decoded `object` or without a `site` tag |
+| `unknown_sensor` | the uplink has a (site, signal) that isn't in the `sensor` table; its known readings are stored anyway |
 
 Database errors are not dead-lettered (the database is what failed); they still stop
 the ingest.
+
+To fix an `unknown_sensor`: add the sensor to `sensors.yaml`, `just sync-sensors`, then
+`just replay-dead-letters`. The readings that were already stored are absorbed by the
+primary key.
 
 ```sh
 just dead-letters          # latest 20: id, received_at, reason, topic, detail
@@ -315,8 +320,9 @@ Outages show up as gaps longer than the device's interval. Readings already held
 
 ```sh
 just psql -c "select prev as gap_start, time as gap_end, time - prev as length
-  from (select time, lag(time) over (order by time) as prev from reading
-        where site = 'greifensee' and signal = 'temperature') g
+  from (select r.time, lag(r.time) over (order by r.time) as prev
+        from reading r join sensor s on s.id = r.sensor_id
+        where s.site = 'greifensee' and s.signal = 'temperature') g
   where time - prev > interval '30 seconds'"
 ```
 
@@ -325,8 +331,8 @@ just psql -c "select prev as gap_start, time as gap_end, time - prev as length
 Every measured series is a **sensor**: one `(site, signal)` pair, for example
 `limmat-zurich / temperature`. Its thresholds live in [`sensors.yaml`](sensors.yaml),
 and `just sync-sensors` writes them to the `sensor` and `sensor_config` tables. The
-data-quality checks (still to come) read them from there. Readings are linked to
-sensors in a later step; for now `reading` still carries `site` and `signal`.
+data-quality checks (still to come) read them from there. `reading` points at its
+sensor (`sensor_id`); the ingest looks the id up from `(site, signal)`.
 
 Thresholds change over time (a probe is recalibrated, a range is tightened), so each
 sensor has a list of **validity periods**. A period starts at its `valid_from` and
@@ -374,10 +380,17 @@ history. Retire a sensor with `retired_at` instead.
 ```mermaid
 erDiagram
     sensor ||--o{ sensor_config : "validity periods"
+    sensor ||--o{ reading : "readings"
     sensor {
         serial id PK
         text site "unique with signal"
         text signal
+    }
+    reading {
+        timestamptz time
+        int sensor_id FK
+        float value
+        smallint flag
     }
     sensor_config {
         int sensor_id FK
@@ -400,7 +413,7 @@ Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/
 ```sh
 just up          # Mosquitto :1883, TimescaleDB :5432, Grafana :3000, applies DB migrations
 uv sync
-just sync-sensors  # sensor metadata from sensors.yaml -> DB
+just sync-sensors  # sensor metadata from sensors.yaml -> DB (required: unknown sensors are dead-lettered)
 just ingest      # terminal 1: MQTT -> TimescaleDB
 just sim         # terminal 2: live simulated sensors
 just backfill 1  # optional: one day of history (12,960 rows with the example sim.yaml)
@@ -429,7 +442,7 @@ Check what arrived:
 
 ```sh
 just watch 'application/#'    # raw uplinks on the broker
-just psql -c "select site, signal, count(*), max(time) from reading group by 1, 2"
+just psql -c "select s.site, s.signal, count(*), max(r.time) from reading r join sensor s on s.id = r.sensor_id group by 1, 2"
 ```
 
 - Grafana: http://localhost:3000 (admin / admin). The TimescaleDB datasource is
