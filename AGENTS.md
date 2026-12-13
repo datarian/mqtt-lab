@@ -61,7 +61,8 @@ src/mqtt_lab/subscriber.py  # MQTT → reading table
 docker compose up -d          # broker, db, grafana
 uv sync                       # Python deps
 uv run python src/main.py     # ingest service (runs on the host)
-uv run ruff check . && uv run ruff format .
+uv run pre-commit install    # once: ruff format + pyright on every commit
+uv run pre-commit run --all-files
 ```
 
 - Grafana: http://localhost:3000 (admin/admin on first login).
@@ -106,7 +107,9 @@ uv run ruff check . && uv run ruff format .
 
 ### Python
 
-- Python 3.13, `uv` for everything (`uv add`, `uv run`). Lint and format with `ruff`.
+- Python 3.13, `uv` for everything (`uv add`, `uv run`; dev tools via `uv add --dev`).
+- The pre-commit hook runs `ruff format` and `pyright` (standard mode, `src/`). Code must
+  pass both; don't bypass with `--no-verify`.
 - Libraries in use: `paho-mqtt` 2.x (always `CallbackAPIVersion.VERSION2`),
   `psycopg` 3, `orjson`. Prefer these and the standard library over new dependencies.
 
@@ -270,6 +273,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 
 ### Project hygiene
 - [ ] README with a quick start
-- [ ] Move `ruff` from runtime dependencies to a dev dependency group
+- [x] Dev dependency group (`ruff`, `pyright`, `pre-commit`)
+- [x] Pre-commit hook: `ruff format` + `pyright`
 - [ ] Tests (at least for payload parsing, quality checks, idempotent insert)
 - [ ] Initial commit (repo has no commits yet)

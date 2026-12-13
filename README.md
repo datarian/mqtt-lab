@@ -119,6 +119,17 @@ docker compose exec mosquitto mosquitto_pub -q 1 -t lab/site1/temperature \
 - Host code connects to `localhost`; containers (Grafana) connect to `db` / `mosquitto`.
 - Start from scratch (wipes all data): `docker compose down -v && docker compose up -d`.
 
+## Development
+
+```sh
+uv sync                        # includes dev tools: ruff, pyright, pre-commit
+uv run pre-commit install      # once per clone
+```
+
+Every commit runs `ruff format` and `pyright` (see `.pre-commit-config.yaml`). If
+`ruff format` changes files, the commit is aborted: re-stage and commit again.
+Run the hooks by hand with `uv run pre-commit run --all-files`.
+
 ## Repository layout
 
 ```
@@ -129,4 +140,5 @@ src/main.py                 ingest entry point
 src/mqtt_lab/db.py          DB connection and schema bootstrap
 src/mqtt_lab/subscriber.py  MQTT → reading table
 AGENTS.md                   conventions, design notes, task list
+.pre-commit-config.yaml     ruff format + pyright on every commit
 ```

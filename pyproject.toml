@@ -11,7 +11,6 @@ dependencies = [
     "orjson>=3.13.0",
     "paho-mqtt>=2.2.0",
     "psycopg[binary]>=3.3.10",
-    "ruff>=0.17.7",
 ]
 
 [project.scripts]
@@ -20,3 +19,15 @@ mqtt-lab = "mqtt_lab:main"
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+    "pyright>=1.1.414",
+    "ruff>=0.17.7",
+]
+
+[tool.pyright]
+include = ["src"]
+venvPath = "."
+venv = ".venv"
