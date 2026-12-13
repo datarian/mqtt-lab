@@ -1,0 +1,80 @@
+"""Simulator configuration, loaded from YAML and validated with pydantic."""
+
+import re
+from datetime import timedelta
+from pathlib import Path
+from typing import Annotated, Self
+from uuid import UUID
+
+import yaml
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
+
+_DURATION = re.compile(r"([1-9]\d*)([smhd])")
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def parse_duration(value: object) -> timedelta:
+    """'60s', '30m', '2h', '1d' -> timedelta. Must be positive."""
+    if isinstance(value, timedelta):
+        return value
+    if isinstance(value, str) and (match := _DURATION.fullmatch(value)):
+        return timedelta(seconds=int(match[1]) * _UNIT_SECONDS[match[2]])
+    raise ValueError(f"invalid duration {value!r}, expected e.g. 60s, 30m, 2h, 1d")
+
+
+Duration = Annotated[timedelta, BeforeValidator(parse_duration)]
+DevEui = Annotated[str, StringConstraints(pattern=r"^[0-9a-fA-F]{16}$", to_lower=True)]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SignalConfig(_Strict):
+    base: float
+    daily_amplitude: float = 0.0
+    noise: float = Field(default=0.0, ge=0)
+    decimals: int = Field(default=2, ge=0)
+
+
+class DeviceConfig(_Strict):
+    dev_eui: DevEui
+    name: str
+    site: str
+    interval: Duration
+    signals: dict[str, SignalConfig] = Field(min_length=1)
+
+
+class BrokerConfig(_Strict):
+    host: str = "localhost"
+    port: int = 1883
+
+
+class ApplicationConfig(_Strict):
+    id: UUID
+    name: str
+
+
+class SimConfig(_Strict):
+    seed: int | None = None
+    broker: BrokerConfig = Field(default_factory=BrokerConfig)
+    application: ApplicationConfig
+    devices: list[DeviceConfig] = []
+
+    @model_validator(mode="after")
+    def _unique_dev_euis(self) -> Self:
+        euis = [device.dev_eui for device in self.devices]
+        if duplicates := sorted({eui for eui in euis if euis.count(eui) > 1}):
+            raise ValueError(f"duplicate dev_eui: {', '.join(duplicates)}")
+        return self
+
+
+def load_config(path: Path) -> SimConfig:
+    return SimConfig.model_validate(yaml.safe_load(path.read_text()))

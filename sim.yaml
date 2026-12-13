@@ -1,0 +1,30 @@
+# Simulator config. Edit while `just sim` is running: changes apply live.
+# Durations: <int><s|m|h|d>, e.g. 30s, 5m, 2h, 1d.
+seed: 42 # remove for different values on every run
+broker: { host: localhost, port: 1883 }
+application:
+  id: "b4e0f3a2-6c1d-4f2e-9a7b-3d5c8e1f0a42"
+  name: water-quality
+devices:
+  - dev_eui: "0004a30b001a2b3c"
+    name: river-probe-1
+    site: limmat-zurich
+    interval: 60s
+    signals:
+      temperature: { base: 12.0, daily_amplitude: 3.0, noise: 0.1, decimals: 2 }
+      conductivity: { base: 350, noise: 5, decimals: 0 }
+      ph: { base: 8.1, daily_amplitude: 0.15, noise: 0.02, decimals: 2 }
+  - dev_eui: "0004a30b001a2b3d"
+    name: river-probe-2
+    site: aare-bern
+    interval: 60s
+    signals:
+      temperature: { base: 10.5, daily_amplitude: 2.5, noise: 0.1, decimals: 2 }
+      conductivity: { base: 300, noise: 4, decimals: 0 }
+  - dev_eui: "0004a30b001a2b3e"
+    name: lake-probe-1
+    site: greifensee
+    interval: 30s
+    signals:
+      temperature: { base: 15.0, daily_amplitude: 1.5, noise: 0.05, decimals: 2 }
+      dissolved_oxygen: { base: 9.0, daily_amplitude: 1.2, noise: 0.1, decimals: 2 }
