@@ -32,6 +32,10 @@ ingest:
 dead-letters:
     docker compose exec db psql -U postgres -c "select id, received_at, reason, topic, left(replace(detail, E'\n', ' '), 100) as detail from dead_letter order by id desc limit 20"
 
+# Re-run dead letters through the ingest; deletes the ones now accepted
+replay-dead-letters:
+    uv run mqtt-lab-admin replay-dead-letters
+
 # Run the sensor simulator (edit the config while it runs: changes apply live)
 sim config='sim.yaml':
     uv run mqtt-lab-sim run --config {{config}}

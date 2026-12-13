@@ -3,7 +3,14 @@ import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from mqtt_lab.subscriber import UPLINK_TOPIC, on_connect, on_message, store_uplink
+from mqtt_lab.subscriber import (
+    UPLINK_TOPIC,
+    ReplayResult,
+    on_connect,
+    on_message,
+    replay_dead_letters,
+    store_uplink,
+)
 
 
 class FakeCursor:
@@ -118,3 +125,23 @@ def test_on_connect_does_not_subscribe_on_failure():
     on_connect(client, None, None, reason, None)  # type: ignore[arg-type]
 
     assert subscriptions == []
+
+
+def test_replay_deletes_accepted_and_updates_still_rejected(uplink_json):
+    conn = FakeConn(dead_letters=[(1, json.dumps(uplink_json).encode()), (2, b"junk")])
+
+    result = replay_dead_letters(conn)  # type: ignore[arg-type]
+
+    assert result == ReplayResult(replayed=2, accepted=1, inserted=2)
+    assert ("DELETE FROM dead_letter WHERE id = %s", (1,)) in conn.calls
+    [(reason, detail, dead_letter_id)] = [
+        p for q, p in conn.calls if q.startswith("UPDATE dead_letter")
+    ]
+    assert (reason, dead_letter_id) == ("invalid_payload", 2)
+    assert "Invalid JSON" in detail
+
+
+def test_replay_result_summary():
+    assert ReplayResult(replayed=12, accepted=9, inserted=27).summary() == (
+        "replayed 12: 9 accepted (27 rows inserted), 3 still rejected"
+    )

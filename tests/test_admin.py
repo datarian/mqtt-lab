@@ -7,6 +7,7 @@ import yaml
 
 from mqtt_lab import admin
 from mqtt_lab.sensors import SyncResult
+from mqtt_lab.subscriber import ReplayResult
 
 VALID = [{"site": "s", "signal": "ph", "configs": [{"unit": "pH"}]}]
 
@@ -63,3 +64,25 @@ def test_command_is_required():
     with pytest.raises(SystemExit) as exc:
         admin.main([])
     assert exc.value.code == 2
+
+
+def test_replay_prints_summary(monkeypatch, capsys):
+    monkeypatch.setattr(admin, "create_db_connection", lambda: nullcontext())
+    monkeypatch.setattr(
+        admin, "replay_dead_letters", lambda conn: ReplayResult(2, 1, 3)
+    )
+    admin.main(["replay-dead-letters"])
+    assert capsys.readouterr().out == (
+        "replayed 2: 1 accepted (3 rows inserted), 1 still rejected\n"
+    )
+
+
+def test_replay_unreachable_database_exits_with_message(monkeypatch, capsys):
+    def refuse():
+        raise psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(admin, "create_db_connection", refuse)
+    with pytest.raises(SystemExit) as exc:
+        admin.main(["replay-dead-letters"])
+    assert exc.value.code == 1
+    assert "cannot reach the database" in capsys.readouterr().err
