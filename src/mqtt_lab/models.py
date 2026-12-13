@@ -7,7 +7,7 @@ so real ChirpStack payloads parse unchanged.
 
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, NonNegativeInt, RootModel
 from pydantic.alias_generators import to_camel
 
 
@@ -51,3 +51,10 @@ class UplinkEvent(_ChirpStackModel):
     f_port: int
     data: bytes  # raw FRMPayload; base64 in JSON
     object: DecodedPayload | None = None  # only set when a codec is configured
+
+
+class ClientStats(RootModel[dict[str, NonNegativeInt]]):
+    """Client counters on `lab/stats/<source>`: name -> cumulative count since start.
+
+    Published by the simulator and the ingest, stored by the metrics bridge.
+    """
