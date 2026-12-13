@@ -2,9 +2,19 @@
 default:
     @just --list
 
-# Start broker, database and Grafana
+# Start broker, database and Grafana; apply pending DB migrations
 up:
     docker compose up -d
+    docker compose wait migrate
+
+# dbmate: `just migrate` applies pending migrations; also `status`, `rollback`
+migrate *args='up':
+    docker compose run --rm migrate {{args}}
+
+# Create an empty migration file, e.g. `just new-migration add_sensor_table`
+new-migration name:
+    printf -- '-- migrate:up\n\n\n-- migrate:down\n\n' > db/migrations/$(date -u +%Y%m%d%H%M%S)_{{name}}.sql
+    @ls -1 db/migrations | tail -1
 
 # Stop the stack (data stays in the volumes)
 down:

@@ -14,6 +14,18 @@ services:
     ports: ["5432:5432"]
     volumes:
       - db_data:/var/lib/postgresql/data
+  migrate:
+    # One-shot: applies pending migrations from db/migrations, then exits.
+    image: ghcr.io/amacneil/dbmate:2.39.0
+    command: ["up"]
+    environment:
+      DATABASE_URL: postgres://postgres:lab@db:5432/postgres?sslmode=disable
+      DBMATE_MIGRATIONS_DIR: /db/migrations
+      DBMATE_NO_DUMP_SCHEMA: "true"
+      DBMATE_WAIT: "true"
+    volumes:
+      - ./db/migrations:/db/migrations:ro
+    depends_on: [db]
   grafana:
     image: grafana/grafana-oss:13.0.2
     ports: ["3000:3000"]
