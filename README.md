@@ -54,7 +54,7 @@ flowchart TB
         ingest["Ingest service<br/>just ingest"]
         metrics["Metrics bridge<br/>just metrics"]
         conf["mosquitto.conf"]
-        prov["grafana/provisioning/"]
+        prov["grafana/provisioning/<br/>datasource, dashboards"]
         mig["db/migrations/"]
     end
     subgraph compose["Docker Compose: mqtt_lab"]
@@ -156,8 +156,8 @@ sequenceDiagram
 ```
 
 Replay is safe to repeat and to run while the ingest is running: readings that already
-arrived are absorbed by the primary key. A Grafana panel and alert on new dead letters
-come with the dashboard work.
+arrived are absorbed by the primary key. The [Sensor readings](#dashboards) dashboard
+shows the dead-letter count of the last 24 h and the latest 10; an alert is still missing.
 
 ## Message contract
 
@@ -619,6 +619,44 @@ just psql -c "select distinct on (name) name, value, time from metric
   order by name, time desc"
 ```
 
+## Dashboards
+
+Grafana loads its dashboards from `grafana/provisioning/dashboards/json/` (provider
+`grafana/provisioning/dashboards/mqtt_lab.yaml`, folder **mqtt_lab**) and rereads the
+files every 30 s. Saving in the UI is refused (`allowUiUpdates: false`): change a panel in
+the UI, then *Export → Export as JSON* (leave "Export for sharing externally" off, so the
+datasource stays referenced by its uid `timescaledb`), replace the file and commit. A new
+provider file needs `docker compose restart grafana`.
+
+### Sensor readings
+
+http://localhost:3000/d/sensor-readings, default range 24 h, refresh 30 s, filters
+`site` and `signal`.
+
+| Panel | Shows |
+|---|---|
+| one per signal | clean readings, one line per site; red points: spike-flagged readings |
+| Flagged readings | readings per bucket with `out_of_range`, `spike`, `no_config` set (stacked) |
+| Completeness | readings received vs. expected (`expected_interval`) per bucket and sensor, in % |
+| Latest reading per sensor | time, value, flag, age; `intervals late` = age / `expected_interval` (orange ≥ 2, red ≥ 5) |
+| Dead letters | count of the last 24 h, latest 10 |
+
+- **Raw or rolled up:** the queries pick the source from Grafana's `$__interval` (range
+  divided by panel width): raw below 5 min, `reading_5m` below 1 h, else `reading_1h`.
+  Raw shows readings with `flag = 0`; rollups show their clean-only `avg`.
+- **Gaps:** a line breaks where consecutive points are more than 3 steps apart (step =
+  `expected_interval` for raw, the bucket size for rollups). The query inserts a `NULL`
+  row there; Grafana doesn't connect across it.
+- **Out-of-range values are not drawn** (a −999 would flatten the axis); they show in
+  *Flagged readings*. Spikes are drawn from raw readings at every zoom level.
+- **Completeness** counts all readings, flagged ones too (it is about arrival), and leaves
+  out the current, incomplete bucket. Its bucket is Grafana's interval (at most 100 per
+  range, so the status history stays readable), at least 5 min or 1 h. It stands in for
+  the gap check until that exists.
+- **Spikes** come from a second query (refId B, named `<site> spike`); the *Partition by
+  values* transformation that splits readings into one series per site applies to query
+  A only, because it keeps just one query's data.
+
 ## Quick start
 
 Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/),
@@ -664,8 +702,8 @@ just watch 'application/#'    # raw uplinks on the broker
 just psql -c "select s.site, s.signal, count(*), max(r.time) from reading r join sensor s on s.id = r.sensor_id group by 1, 2"
 ```
 
-- Grafana: http://localhost:3000 (admin / admin). The TimescaleDB datasource is
-  provisioned automatically.
+- Grafana: http://localhost:3000 (admin / admin). The TimescaleDB datasource and the
+  dashboards (folder mqtt_lab, see [Dashboards](#dashboards)) are provisioned automatically.
 - Postgres: `postgres` / `lab`, database `postgres`
 
 ### Troubleshooting
@@ -714,7 +752,7 @@ runs a request with several statements as a transaction anyway.
 ```
 docker-compose.yaml         Mosquitto, TimescaleDB, Grafana (pinned images, named volumes)
 mosquitto.conf              broker config (anonymous, lab only, persistence)
-grafana/provisioning/       Grafana datasources, loaded at startup
+grafana/provisioning/       Grafana datasource and dashboards (JSON in dashboards/json/), loaded at startup
 src/main.py                 ingest entry point
 src/mqtt_lab/db.py          DB connection
 db/migrations/              database schema (dbmate SQL migrations)

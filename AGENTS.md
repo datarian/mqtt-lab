@@ -15,7 +15,7 @@ The demo exists to show how to handle these concerns, so they matter more than f
    retransmissions, ChirpStack multi-gateway reception).
 2. **Data quality**: gaps, out-of-range values, spikes, flatlines, and a strategy for drift.
 3. **TimescaleDB lifecycle**: rollups (continuous aggregates), retention, late-arriving data.
-4. **Observability**: one Grafana dashboard with sensor readings *and* Mosquitto status.
+4. **Observability**: Grafana dashboards for sensor readings and for Mosquitto and client status.
 
 Sensor traffic is simulated. Nothing talks to real hardware.
 
@@ -33,7 +33,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 |---|---|---|
 | Mosquitto 2.1 | `docker-compose.yaml`, `mosquitto.conf` | running, anonymous, persistence on a volume |
 | TimescaleDB 2.32 (PG16) | `docker-compose.yaml` service `db` | running, data on a volume |
-| Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource provisioned, no dashboards |
+| Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource and dashboard "Sensor readings" provisioned; broker dashboard missing |
 | Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | ChirpStack uplinks → `reading`; rejected uplinks go to `dead_letter` (`just replay-dead-letters`); no persistent session yet; counters published on `lab/stats/ingest` |
 | Schema | `db/migrations/` (dbmate) | `reading` hypertable, `sensor` + `sensor_config`, `dead_letter`; applied by `just up` |
 | Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage`, `out_of_range`, `spike`; counters on `lab/stats/sim` / `lab/stats/backfill` |
@@ -48,7 +48,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 ```
 docker-compose.yaml        # mosquitto, db (timescaledb), grafana
 mosquitto.conf             # listener 1883, anonymous (lab only), persistence
-grafana/provisioning/      # datasources (and later dashboards) loaded at Grafana start
+grafana/provisioning/      # datasource and dashboards (JSON in dashboards/json/) loaded at Grafana start
 pyproject.toml / uv.lock   # Python 3.13, managed with uv
 src/main.py                # entry point: DB connection + MQTT loop
 src/mqtt_lab/db.py    # DB connection only
@@ -261,7 +261,10 @@ older late data, including every backfill, is rechecked by hand
   `ClientStats`) and are stored by the same bridge. No Prometheus.
 - Grafana datasources and dashboards are provisioned from `grafana/provisioning/`, never
   created by hand. The datasource has the fixed uid `timescaledb`; reference it by uid
-  in dashboard JSON.
+  in dashboard JSON. Dashboard JSON lives in `grafana/provisioning/dashboards/json/`; UI
+  saves are refused (`allowUiUpdates: false`): edit in the UI, export as JSON (not "for
+  sharing externally"), replace the file, commit. `tests/test_dashboards.py` checks the
+  datasource uids.
 
 ## Open decisions
 
@@ -342,10 +345,10 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 ### Grafana
 - [x] TimescaleDB datasource provisioned from `grafana/provisioning/datasources/`
 - [x] Broker metrics pipeline (`$SYS` bridge, `metric` table, `just metrics`)
-- [ ] Dashboard: sensor readings (raw + rollups, flags highlighted, gaps visible)
+- [x] Dashboard: sensor readings (raw + rollups, flags highlighted, gaps visible)
 - [ ] Dashboard: broker status (clients, msg rates, dropped, stored, published vs. acknowledged)
-- [ ] Provision dashboards as JSON in the repo
-- [ ] Dead-letter panel and alert
+- [x] Provision dashboards as JSON in the repo
+- [~] Dead-letter panel and alert (panel on "Sensor readings"; alert missing)
 
 ### Project hygiene
 - [x] README with a quick start
