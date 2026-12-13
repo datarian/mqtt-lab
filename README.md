@@ -190,6 +190,27 @@ flowchart TD
 
 The simulator logs published vs. acknowledged (PUBACK) counts every minute and on exit.
 
+### Backfill
+
+`just backfill [days] [config]` publishes N days (default 14) of history through MQTT as
+fast as the broker accepts, so rollup, retention and late-data demos have data to work
+with. Messages carry historic timestamps (`time` = `measured_at`) and go through the
+same topic and format as live traffic. Every 1000 messages it waits for a PUBACK, which
+keeps memory bounded. It uses its own MQTT client ID, so it can run while `just sim` is
+running. With the example `sim.yaml`, one day is 5760 messages.
+
+```mermaid
+sequenceDiagram
+    participant S as mqtt-lab-sim backfill
+    participant B as Mosquitto
+    loop each device, interval steps from now−N days to now (merged by time)
+        S->>B: PUBLISH uplink (measured_at = time = historic), QoS 1
+    end
+    Note over S,B: every 1000 messages: wait for PUBACK
+    B-->>S: PUBACK
+    S->>S: log "published N, acked N", exit
+```
+
 ## Quick start
 
 Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/),
@@ -209,6 +230,7 @@ Run `just` to list all recipes:
 | `just up` / `just down` | start / stop the stack (data stays in the volumes) |
 | `just logs [service…]` | follow container logs |
 | `just sim [config]` | run the sensor simulator (default `sim.yaml`; edits apply live) |
+| `just backfill [days] [config]` | publish N days (default 14) of simulated history |
 | `just ingest` | run the ingest service (MQTT → TimescaleDB) |
 | `just watch [topic]` | print broker messages matching a topic filter (default `#`) |
 | `just psql` | psql shell on the database |

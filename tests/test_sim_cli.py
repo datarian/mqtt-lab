@@ -42,3 +42,17 @@ def test_command_is_required():
     with pytest.raises(SystemExit) as exc:
         main([])
     assert exc.value.code == 2
+
+
+def test_backfill_days_must_be_positive(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["backfill", "--config", str(_config_file(tmp_path)), "--days", "0"])
+    assert exc.value.code == 2
+    assert "--days" in capsys.readouterr().err
+
+
+def test_backfill_unreachable_broker_exits_with_message(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["backfill", "--config", str(_config_file(tmp_path)), "--days", "1"])
+    assert exc.value.code == 1
+    assert "cannot reach MQTT broker" in capsys.readouterr().err

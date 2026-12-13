@@ -22,6 +22,10 @@ ingest:
 sim config='sim.yaml':
     uv run mqtt-lab-sim run --config {{config}}
 
+# Publish N days of simulated history as fast as the broker accepts
+backfill days='14' config='sim.yaml':
+    uv run mqtt-lab-sim backfill --days {{days}} --config {{config}}
+
 # Run the test suite
 test *args:
     uv run pytest {{args}}

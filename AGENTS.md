@@ -36,7 +36,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource provisioned, no dashboards |
 | Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | minimal, see below |
 | Schema | `src/mqtt_lab/db.py` | single `reading` hypertable, created at startup |
-| Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`); no faults yet |
+| Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); no faults yet |
 | ChirpStack v4 | — | missing |
 | Sensor metadata | — | missing |
 | Data-quality checks | — | missing (`flag` column exists, never set) |
@@ -240,6 +240,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 ### Simulation
 - [x] Sensor simulator: several sites and signals, configurable interval (YAML, hot reload)
 - [ ] Fault injection: duplicates, late/out-of-order messages, gaps, out-of-range values, spikes, flatlines, slow drift
+- [x] Backfill of historic data (`just backfill`)
 - [~] Client-side publish/PUBACK counters (logged every minute, not yet exported for the dashboard)
 
 ### Ingest
