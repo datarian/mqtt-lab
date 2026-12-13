@@ -11,6 +11,7 @@ import paho.mqtt.client as mqtt
 
 from mqtt_lab.models import UplinkEvent
 from mqtt_lab.sim.config import ApplicationConfig, DeviceConfig, SimConfig, load_config
+from mqtt_lab.sim.faults import duplicate_count, fault_rng
 from mqtt_lab.sim.publisher import Publisher, build_uplink, uplink_topic
 from mqtt_lab.sim.values import device_rng, device_values
 
@@ -27,34 +28,37 @@ def _device_events(
     application: ApplicationConfig,
     device: DeviceConfig,
     rng: random.Random,
+    faults: random.Random,
     start: datetime,
     end: datetime,
-) -> Iterator[tuple[datetime, str, UplinkEvent]]:
+) -> Iterator[tuple[datetime, str, UplinkEvent, int]]:
     topic = uplink_topic(application.id, device.dev_eui)
     t, f_cnt = start, 0
     while t < end:
         values = device_values(device, t, rng)
-        yield t, topic, build_uplink(application, device, f_cnt, t, t, values)
+        event = build_uplink(application, device, f_cnt, t, t, values)
+        yield t, topic, event, duplicate_count(device, faults)
         t += device.interval
         f_cnt += 1
 
 
 def backfill_events(
     config: SimConfig, start: datetime, end: datetime
-) -> Iterator[tuple[str, UplinkEvent]]:
-    """(topic, event) for every device from start (inclusive) to end, in time order."""
+) -> Iterator[tuple[str, UplinkEvent, int]]:
+    """(topic, event, duplicate copies) per uplink from start (inclusive) to end, in time order."""
     streams = [
         _device_events(
             config.application,
             device,
             device_rng(config.seed, device.dev_eui),
+            fault_rng(config.seed, device.dev_eui),
             start,
             end,
         )
         for device in config.devices
     ]
-    for _, topic, event in heapq.merge(*streams, key=lambda item: item[0]):
-        yield topic, event
+    for _, topic, event, copies in heapq.merge(*streams, key=lambda item: item[0]):
+        yield topic, event, copies
 
 
 def _wait_for_ack(info: mqtt.MQTTMessageInfo) -> None:
@@ -78,15 +82,15 @@ def backfill(config_path: Path, days: int) -> None:
     )
     try:
         info = None
-        for n, (topic, event) in enumerate(
+        for n, (topic, event, copies) in enumerate(
             backfill_events(config, start, end), start=1
         ):
-            info = publisher.publish(topic, event)
+            info = publisher.publish(topic, event, copies=copies)
             if n % _BATCH == 0:
                 _wait_for_ack(info)
                 log.info("%d messages, up to %s", n, event.time)
         if info is not None:
             _wait_for_ack(info)
     finally:
-        log.info("published %d, acked %d", publisher.published, publisher.acked)
+        log.info(publisher.summary())
         publisher.close()

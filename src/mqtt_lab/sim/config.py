@@ -44,12 +44,24 @@ class SignalConfig(_Strict):
     decimals: int = Field(default=2, ge=0)
 
 
+class DuplicateFault(_Strict):
+    """Publish `copies` extra identical messages with probability `p` per uplink."""
+
+    p: float = Field(ge=0, le=1)
+    copies: int = Field(default=1, ge=1)
+
+
+class TransportFaults(_Strict):
+    duplicate: DuplicateFault | None = None
+
+
 class DeviceConfig(_Strict):
     dev_eui: DevEui
     name: str
     site: str
     interval: Duration
     signals: dict[str, SignalConfig] = Field(min_length=1)
+    faults: TransportFaults = Field(default_factory=TransportFaults)
 
 
 class BrokerConfig(_Strict):

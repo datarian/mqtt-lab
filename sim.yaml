@@ -10,6 +10,8 @@ devices:
     name: river-probe-1
     site: limmat-zurich
     interval: 60s
+    # Uncomment while `just sim` runs to inject duplicates (5% of uplinks sent 2 extra times):
+    # faults: { duplicate: { p: 0.05, copies: 2 } }
     signals:
       temperature: { base: 12.0, daily_amplitude: 3.0, noise: 0.1, decimals: 2 }
       conductivity: { base: 350, noise: 5, decimals: 0 }

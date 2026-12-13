@@ -12,7 +12,7 @@ from mqtt_lab.sim.runner import apply_config, due_devices, maybe_reload, publish
 NOW = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
 
 
-def _raw(*euis: str, interval: str = "60s") -> dict:
+def _raw(*euis: str, interval: str = "60s", faults: dict | None = None) -> dict:
     return {
         "seed": 1,
         "application": {"id": "b4e0f3a2-6c1d-4f2e-9a7b-3d5c8e1f0a42", "name": "app"},
@@ -22,15 +22,16 @@ def _raw(*euis: str, interval: str = "60s") -> dict:
                 "name": f"probe-{eui[-1]}",
                 "site": "site-a",
                 "interval": interval,
-                "signals": {"temperature": {"base": 12.0}},
+                "signals": {"temperature": {"base": 12.0, "noise": 1.0}},
+                "faults": faults or {},
             }
             for eui in euis
         ],
     }
 
 
-def _config(*euis: str, interval: str = "60s") -> SimConfig:
-    return SimConfig.model_validate(_raw(*euis, interval=interval))
+def _config(*euis: str, interval: str = "60s", faults: dict | None = None) -> SimConfig:
+    return SimConfig.model_validate(_raw(*euis, interval=interval, faults=faults))
 
 
 A, B, C = "000000000000000a", "000000000000000b", "000000000000000c"
@@ -39,9 +40,11 @@ A, B, C = "000000000000000a", "000000000000000b", "000000000000000c"
 class FakePublisher:
     def __init__(self) -> None:
         self.sent: list[tuple[str, UplinkEvent]] = []
+        self.copies: list[int] = []
 
-    def publish(self, topic: str, event: UplinkEvent) -> None:
+    def publish(self, topic: str, event: UplinkEvent, copies: int = 0) -> None:
         self.sent.append((topic, event))
+        self.copies.append(copies)
 
 
 def test_new_devices_are_due_now():
@@ -159,3 +162,27 @@ def test_maybe_reload_ignores_broker_change(tmp_path, caplog):
     assert new_config.broker == config.broker
     assert set(new_state) == {A, B}  # the rest of the change still applies
     assert "restart required" in caplog.text
+
+
+def test_publish_due_sends_duplicates_from_the_fault_config():
+    config = _config(A, faults={"duplicate": {"p": 1.0, "copies": 2}})
+    state = apply_config({}, config, NOW)
+    publisher = FakePublisher()
+
+    publish_due(publisher, config, state, NOW)  # type: ignore[arg-type]
+
+    assert publisher.copies == [2]
+    assert state[A].f_cnt == 1  # a duplicate is the same uplink, not a new one
+
+
+def _values_over(config: SimConfig, steps: int) -> list[dict[str, float]]:
+    state = apply_config({}, config, NOW)
+    publisher = FakePublisher()
+    for i in range(steps):
+        publish_due(publisher, config, state, NOW + timedelta(seconds=60 * i))  # type: ignore[arg-type]
+    return [e.object.values for _, e in publisher.sent if e.object]
+
+
+def test_faults_do_not_change_generated_values():
+    with_faults = _config(A, faults={"duplicate": {"p": 0.5, "copies": 1}})
+    assert _values_over(with_faults, 20) == _values_over(_config(A), 20)

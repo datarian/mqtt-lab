@@ -71,6 +71,30 @@ def test_simulated_uplink_maps_to_readings():
     ]
 
 
+class _FakeClient:
+    def __init__(self) -> None:
+        self.payloads: list[tuple[str, str, int]] = []
+
+    def publish(self, topic, payload, qos):
+        self.payloads.append((topic, payload, qos))
+        return f"info-{len(self.payloads)}"
+
+
+def test_publish_sends_identical_copies_and_counts_them():
+    publisher = Publisher(BrokerConfig(), client_id="test")
+    fake = _FakeClient()
+    publisher._client = fake  # type: ignore[assignment]
+
+    info = publisher.publish("t", _uplink(), copies=2)
+
+    assert len(fake.payloads) == 3
+    assert len(set(fake.payloads)) == 1  # byte-identical, QoS 1
+    assert fake.payloads[0][2] == 1
+    assert (publisher.published, publisher.duplicates) == (3, 2)
+    assert info == "info-3"
+    assert "incl. 2 duplicates" in publisher.summary()
+
+
 def test_connect_to_unreachable_broker_raises_connection_error():
     publisher = Publisher(BrokerConfig(host="127.0.0.1", port=1), client_id="test")
     with pytest.raises(ConnectionError, match="127.0.0.1:1"):

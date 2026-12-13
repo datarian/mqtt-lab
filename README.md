@@ -189,6 +189,7 @@ running); a changed `broker` needs a restart.
 | `devices[].signals.<name>.daily_amplitude` | `0` | amplitude of the daily cycle |
 | `devices[].signals.<name>.noise` | `0` | standard deviation of gaussian noise |
 | `devices[].signals.<name>.decimals` | `2` | rounding |
+| `devices[].faults.duplicate.p` / `.copies` | off / `1` | fault injection, see [Faults](#faults) |
 
 Each value is `base + daily_amplitude · sin(daily cycle peaking at 15:00 UTC) + N(0, noise²)`,
 rounded to `decimals`. Readings are stamped with the device's scheduled time, so they
@@ -229,6 +230,30 @@ sequenceDiagram
     Note over S,B: every 1000 messages: wait for PUBACK
     B-->>S: PUBACK
     S->>S: log "published N, acked N", exit
+```
+
+### Faults
+
+Faults are configured per device under `faults:` and, like everything else in
+`sim.yaml`, can be switched on and off while `just sim` runs. They apply to `backfill`
+too. Fault decisions use their own seeded random generator, so turning a fault on
+doesn't change the generated values.
+
+| Fault | Config | What it simulates |
+|---|---|---|
+| `duplicate` | `{p: 0.05, copies: 2}` | with probability `p` per uplink, `copies` extra byte-identical messages (same `deduplicationId`, same `fCnt`), as with QoS 1 redelivery |
+
+`sim.yaml` has a commented-out `duplicate` line on `river-probe-1`; uncomment it to try.
+The simulator's log line then reads `published N (incl. D duplicates), acked N`, and the
+ingest logs `0 rows inserted` for each duplicate: the primary key absorbs them.
+
+Check that duplicates didn't add rows (one day of backfill with the fault on):
+
+```sh
+just psql -c "delete from reading"     # start empty
+just ingest                            # terminal 1
+just backfill 1                        # terminal 2: "published 5922 (incl. 162 duplicates)"
+just psql -c "select count(*) from reading"   # still 12960: one row per signal per uplink
 ```
 
 ## Quick start

@@ -11,6 +11,7 @@ import yaml
 from pydantic import ValidationError
 
 from mqtt_lab.sim.config import DeviceConfig, SimConfig, load_config
+from mqtt_lab.sim.faults import duplicate_count, fault_rng
 from mqtt_lab.sim.publisher import Publisher, build_uplink, uplink_topic
 from mqtt_lab.sim.values import device_rng, device_values
 
@@ -25,6 +26,7 @@ _STATS_EVERY_S = 60.0
 class DeviceState:
     config: DeviceConfig
     rng: random.Random
+    fault_rng: random.Random
     next_due: datetime
     f_cnt: int = 0
 
@@ -39,7 +41,12 @@ def apply_config(
         new[device.dev_eui] = (
             replace(old, config=device)
             if old
-            else DeviceState(device, device_rng(config.seed, device.dev_eui), now)
+            else DeviceState(
+                config=device,
+                rng=device_rng(config.seed, device.dev_eui),
+                fault_rng=fault_rng(config.seed, device.dev_eui),
+                next_due=now,
+            )
         )
     return new
 
@@ -61,7 +68,11 @@ def publish_due(
         event = build_uplink(
             config.application, s.config, s.f_cnt, s.next_due, now, values
         )
-        publisher.publish(uplink_topic(config.application.id, s.config.dev_eui), event)
+        publisher.publish(
+            uplink_topic(config.application.id, s.config.dev_eui),
+            event,
+            copies=duplicate_count(s.config, s.fault_rng),
+        )
         s.f_cnt += 1
         while s.next_due <= now:  # skip slots missed while we were behind
             s.next_due += s.config.interval
@@ -119,7 +130,7 @@ def run(config_path: Path) -> None:
             )
             publish_due(publisher, config, state, _now())
             if time.monotonic() - last_stats >= _STATS_EVERY_S:
-                log.info("published %d, acked %d", publisher.published, publisher.acked)
+                log.info(publisher.summary())
                 last_stats = time.monotonic()
             now = datetime.now(UTC)
             waits = [(s.next_due - now).total_seconds() for s in state.values()]
@@ -127,5 +138,5 @@ def run(config_path: Path) -> None:
     except KeyboardInterrupt:
         log.info("stopping")
     finally:
-        log.info("published %d, acked %d", publisher.published, publisher.acked)
+        log.info(publisher.summary())
         publisher.close()

@@ -61,6 +61,7 @@ class Publisher:
     def __init__(self, broker: BrokerConfig, client_id: str) -> None:
         self.broker = broker
         self.published = 0
+        self.duplicates = 0
         self.acked = 0
         self._client = mqtt.Client(CallbackAPIVersion.VERSION2, client_id=client_id)
         self._client.on_connect = self._on_connect
@@ -76,10 +77,23 @@ class Publisher:
             ) from e
         self._client.loop_start()  # network thread; reconnects automatically
 
-    def publish(self, topic: str, event: UplinkEvent) -> mqtt.MQTTMessageInfo:
-        info = self._client.publish(topic, event.model_dump_json(by_alias=True), qos=1)
-        self.published += 1
+    def publish(
+        self, topic: str, event: UplinkEvent, copies: int = 0
+    ) -> mqtt.MQTTMessageInfo:
+        """Publish the event, plus `copies` identical duplicates; returns the last info."""
+        payload = event.model_dump_json(by_alias=True)
+        info = self._client.publish(topic, payload, qos=1)
+        for _ in range(copies):
+            info = self._client.publish(topic, payload, qos=1)
+        self.published += 1 + copies
+        self.duplicates += copies
         return info
+
+    def summary(self) -> str:
+        return (
+            f"published {self.published} (incl. {self.duplicates} duplicates), "
+            f"acked {self.acked}"
+        )
 
     def close(self) -> None:
         self._client.disconnect()
