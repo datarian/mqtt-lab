@@ -7,11 +7,14 @@ import pytest
 
 from mqtt_lab.subscriber import (
     UPLINK_TOPIC,
+    IngestStats,
     ReplayResult,
     SensorIds,
+    StoreResult,
     UnknownSensorError,
     on_connect,
     on_message,
+    publish_stats,
     replay_dead_letters,
     store_uplink,
 )
@@ -39,7 +42,9 @@ class FakeCursor:
 
     def executemany(self, query: str, params: list[tuple]) -> None:
         self.conn.calls.append((query, params))
-        self.rowcount = len(params)
+        self.rowcount = (
+            len(params) if self.conn.inserted is None else self.conn.inserted
+        )
 
     def fetchone(self) -> tuple | None:
         return self.result[0] if self.result else None
@@ -56,10 +61,12 @@ class FakeConn:
         self,
         dead_letters: list[tuple[int, bytes]] = [],
         sensors: dict[tuple[str, str], int] = SENSORS,
+        inserted: int | None = None,  # rows the insert reports; None = all
     ) -> None:
         self.calls: list[tuple[str, list[tuple] | tuple]] = []
         self.dead_letters = dead_letters
         self.sensors = dict(sensors)
+        self.inserted = inserted
 
     def cursor(self) -> FakeCursor:
         return FakeCursor(self)
@@ -84,7 +91,7 @@ def _message(payload: bytes, topic: str = "application/x/device/y/event/up"):
 def test_store_uplink_inserts_one_row_per_signal(uplink_json):
     conn = FakeConn()
 
-    inserted = store_uplink(conn, json.dumps(uplink_json).encode(), SensorIds(conn))  # type: ignore[arg-type]
+    stored = store_uplink(conn, json.dumps(uplink_json).encode(), SensorIds(conn))  # type: ignore[arg-type]
 
     measured_at = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
     [(query, params)] = [
@@ -96,14 +103,19 @@ def test_store_uplink_inserts_one_row_per_signal(uplink_json):
         {"time": measured_at, "sensor_id": 1, "value": 12.31},
         {"time": measured_at, "sensor_id": 2, "value": 352.0},
     ]
-    assert inserted == 2
+    assert stored == StoreResult(rows=2, inserted=2)
 
 
 def test_on_message_dead_letters_invalid_json(caplog):
     conn = FakeConn()
     with caplog.at_level(logging.ERROR):
         on_message(
-            None, None, _message(b"not json"), conn=conn, sensors=SensorIds(conn)
+            None,
+            None,
+            _message(b"not json"),
+            conn=conn,
+            sensors=SensorIds(conn),
+            stats=IngestStats(),
         )  # type: ignore[arg-type]
     [(topic, payload, reason, detail)] = _dead_letters(conn)
     assert (topic, payload, reason) == (
@@ -124,6 +136,7 @@ def test_on_message_dead_letters_uplink_without_site_tag(uplink_json):
         _message(json.dumps(uplink_json).encode()),
         conn=conn,
         sensors=SensorIds(conn),
+        stats=IngestStats(),
     )  # type: ignore[arg-type]
     [(_, _, reason, detail)] = _dead_letters(conn)
     assert reason == "unmappable"
@@ -139,6 +152,7 @@ def test_on_message_stores_valid_uplink(uplink_json):
         _message(json.dumps(uplink_json).encode()),
         conn=conn,
         sensors=SensorIds(conn),
+        stats=IngestStats(),
     )  # type: ignore[arg-type]
     assert len(_readings(conn)) == 1
     assert _dead_letters(conn) == []
@@ -215,6 +229,7 @@ def test_partial_uplink_stores_known_readings_and_dead_letters_the_uplink(uplink
         _message(json.dumps(uplink_json).encode()),
         conn=conn,
         sensors=SensorIds(conn),
+        stats=IngestStats(),
     )  # type: ignore[arg-type]
 
     [rows] = _readings(conn)
@@ -233,3 +248,49 @@ def test_all_unknown_uplink_inserts_nothing(uplink_json):
     with pytest.raises(UnknownSensorError):
         store_uplink(conn, json.dumps(uplink_json).encode(), SensorIds(conn))  # type: ignore[arg-type]
     assert _readings(conn) == []
+
+
+def test_on_message_counts_uplinks_inserted_and_duplicate_rows(uplink_json):
+    payload = json.dumps(uplink_json).encode()
+    conn, stats = FakeConn(), IngestStats()
+
+    on_message(
+        None, None, _message(payload), conn=conn, sensors=SensorIds(conn), stats=stats
+    )  # type: ignore[arg-type]
+    conn.inserted = 0  # the same uplink again: both rows hit the primary key
+    on_message(
+        None, None, _message(payload), conn=conn, sensors=SensorIds(conn), stats=stats
+    )  # type: ignore[arg-type]
+
+    assert stats == IngestStats(uplinks=2, rejected=0, inserted=2, duplicate=2)
+
+
+def test_on_message_counts_rejected_uplinks():
+    conn, stats = FakeConn(), IngestStats()
+    on_message(
+        None,
+        None,
+        _message(b"not json"),
+        conn=conn,
+        sensors=SensorIds(conn),
+        stats=stats,
+    )  # type: ignore[arg-type]
+    assert stats == IngestStats(uplinks=1, rejected=1)
+
+
+def test_publish_stats_sends_the_ingest_counters_with_qos_0():
+    sent = []
+    client = SimpleNamespace(
+        publish=lambda topic, payload, qos: sent.append((topic, payload, qos))
+    )
+
+    publish_stats(client, IngestStats(uplinks=3, rejected=1, inserted=4, duplicate=2))  # type: ignore[arg-type]
+
+    [(topic, payload, qos)] = sent
+    assert (topic, qos) == ("lab/stats/ingest", 0)
+    assert json.loads(payload) == {
+        "uplinks": 3,
+        "rejected": 1,
+        "inserted": 4,
+        "duplicate": 2,
+    }
