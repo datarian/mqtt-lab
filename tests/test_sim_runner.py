@@ -1,0 +1,161 @@
+import logging
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import yaml
+
+from mqtt_lab.models import UplinkEvent
+from mqtt_lab.sim.config import SimConfig
+from mqtt_lab.sim.runner import apply_config, due_devices, maybe_reload, publish_due
+
+NOW = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
+
+
+def _raw(*euis: str, interval: str = "60s") -> dict:
+    return {
+        "seed": 1,
+        "application": {"id": "b4e0f3a2-6c1d-4f2e-9a7b-3d5c8e1f0a42", "name": "app"},
+        "devices": [
+            {
+                "dev_eui": eui,
+                "name": f"probe-{eui[-1]}",
+                "site": "site-a",
+                "interval": interval,
+                "signals": {"temperature": {"base": 12.0}},
+            }
+            for eui in euis
+        ],
+    }
+
+
+def _config(*euis: str, interval: str = "60s") -> SimConfig:
+    return SimConfig.model_validate(_raw(*euis, interval=interval))
+
+
+A, B, C = "000000000000000a", "000000000000000b", "000000000000000c"
+
+
+class FakePublisher:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, UplinkEvent]] = []
+
+    def publish(self, topic: str, event: UplinkEvent) -> None:
+        self.sent.append((topic, event))
+
+
+def test_new_devices_are_due_now():
+    state = apply_config({}, _config(A, B), NOW)
+    assert set(state) == {A, B}
+    assert {s.next_due for s in state.values()} == {NOW}
+    assert {s.f_cnt for s in state.values()} == {0}
+
+
+def test_reload_keeps_state_of_kept_devices_and_adds_and_removes():
+    state = apply_config({}, _config(A, B), NOW)
+    state[A].f_cnt = 41
+    rng_a = state[A].rng
+
+    new = apply_config(state, _config(A, C, interval="30s"), NOW + timedelta(minutes=5))
+
+    assert set(new) == {A, C}
+    assert new[A].f_cnt == 41
+    assert new[A].rng is rng_a
+    assert new[A].config.interval == timedelta(seconds=30)
+    assert new[A].next_due == NOW  # new interval applies after the next publish
+    assert new[C].next_due == NOW + timedelta(minutes=5)
+
+
+def test_due_devices():
+    state = apply_config({}, _config(A, B), NOW)
+    state[B].next_due = NOW + timedelta(seconds=10)
+    assert [s.config.dev_eui for s in due_devices(state, NOW)] == [A]
+
+
+def test_publish_due_advances_schedule_and_frame_counter():
+    config = _config(A)
+    state = apply_config({}, config, NOW)
+    publisher = FakePublisher()
+
+    sent = publish_due(publisher, config, state, NOW)  # type: ignore[arg-type]
+
+    assert sent == 1
+    topic, event = publisher.sent[0]
+    assert topic.endswith(f"/device/{A}/event/up")
+    assert event.object is not None
+    assert event.object.measured_at == NOW
+    assert event.f_cnt == 0
+    assert state[A].f_cnt == 1
+    assert state[A].next_due == NOW + timedelta(seconds=60)
+
+
+def test_publish_due_skips_missed_slots():
+    config = _config(A)
+    state = apply_config({}, config, NOW)
+    late = NOW + timedelta(seconds=150)  # missed the 60s and 120s slots
+
+    publish_due(FakePublisher(), config, state, late)  # type: ignore[arg-type]
+
+    assert state[A].next_due == NOW + timedelta(seconds=180)
+
+
+def _write(path: Path, raw: dict, mtime: float) -> None:
+    path.write_text(yaml.safe_dump(raw))
+    os.utime(path, (mtime, mtime))
+
+
+def test_maybe_reload_unchanged_file_is_a_no_op(tmp_path):
+    path = tmp_path / "sim.yaml"
+    _write(path, _raw(A), 1000.0)
+    config = _config(A)
+    state = apply_config({}, config, NOW)
+
+    assert maybe_reload(path, config, state, 1000.0, NOW) == (config, state, 1000.0)
+
+
+def test_maybe_reload_applies_valid_change(tmp_path):
+    path = tmp_path / "sim.yaml"
+    config = _config(A)
+    state = apply_config({}, config, NOW)
+    _write(path, _raw(A, B), 2000.0)
+
+    new_config, new_state, mtime = maybe_reload(path, config, state, 1000.0, NOW)
+
+    assert [d.dev_eui for d in new_config.devices] == [A, B]
+    assert set(new_state) == {A, B}
+    assert mtime == 2000.0
+
+
+def test_maybe_reload_keeps_old_config_when_invalid(tmp_path, caplog):
+    path = tmp_path / "sim.yaml"
+    config = _config(A)
+    state = apply_config({}, config, NOW)
+    broken = _raw(A)
+    broken["devices"][0]["noize"] = 1
+    _write(path, broken, 2000.0)
+
+    with caplog.at_level(logging.ERROR):
+        result = maybe_reload(path, config, state, 1000.0, NOW)
+
+    assert result == (
+        config,
+        state,
+        2000.0,
+    )  # mtime advances: don't re-log every second
+    assert "noize" in caplog.text
+
+
+def test_maybe_reload_ignores_broker_change(tmp_path, caplog):
+    path = tmp_path / "sim.yaml"
+    config = _config(A)
+    state = apply_config({}, config, NOW)
+    changed = _raw(A, B)
+    changed["broker"] = {"host": "elsewhere", "port": 1884}
+    _write(path, changed, 2000.0)
+
+    with caplog.at_level(logging.WARNING):
+        new_config, new_state, _ = maybe_reload(path, config, state, 1000.0, NOW)
+
+    assert new_config.broker == config.broker
+    assert set(new_state) == {A, B}  # the rest of the change still applies
+    assert "restart required" in caplog.text
