@@ -27,7 +27,7 @@ flowchart LR
     db[("TimescaleDB")]
     grafana["Grafana"]
     meta["sensors.yaml<br/>just sync-sensors"]
-    sys["Broker metrics<br/>($SYS)"]:::planned
+    metrics["Metrics bridge<br/>just metrics"]
 
     sim -- "application/…/event/up<br/>QoS 1" --> broker
     cs -. "same topic + format,<br/>replaces the simulator later" .-> broker
@@ -35,8 +35,8 @@ flowchart LR
     ingest -- "to_readings() + sensor_id lookup →<br/>INSERT … ON CONFLICT DO NOTHING" --> db
     db --> grafana
     meta -- "sensor, sensor_config" --> db
-    broker -. "$SYS topics" .-> sys
-    sys -.-> grafana
+    broker -- "$SYS/broker/#, lab/stats/+" --> metrics
+    metrics -- "INSERT metric" --> db
 
     classDef planned stroke-dasharray: 5 5,color:#888
 ```
@@ -51,6 +51,7 @@ State lives in named volumes, so it survives `docker compose down` / `up`
 flowchart TB
     subgraph host["Host (macOS)"]
         ingest["Ingest service<br/>just ingest"]
+        metrics["Metrics bridge<br/>just metrics"]
         conf["mosquitto.conf"]
         prov["grafana/provisioning/"]
         mig["db/migrations/"]
@@ -67,6 +68,8 @@ flowchart TB
 
     ingest -- "localhost:1883" --> broker
     ingest -- "localhost:5432" --> db
+    metrics -- "localhost:1883" --> broker
+    metrics -- "localhost:5432" --> db
     grafana -- "db:5432" --> db
     conf -. "bind mount" .-> broker
     prov -. "bind mount" .-> grafana
@@ -569,6 +572,40 @@ just psql -c "select bucket, n, n_clean, round(avg::numeric, 2) as avg, n_out_of
   where (s.site, s.signal) = ('limmat-zurich', 'temperature') order by bucket desc limit 24"
 ```
 
+## Broker metrics
+
+`just metrics` runs a small bridge (`src/mqtt_lab/metrics.py`) that stores broker and
+client counters in the `metric` hypertable, one row per value received:
+
+| column | meaning |
+|---|---|
+| `time` | when the bridge received the value |
+| `source` | `broker`, or the client that published the counter (`sim`, `backfill`, `ingest`) |
+| `name` | e.g. `publish/messages/dropped`, `clients/connected`, `acked` |
+| `value` | the number |
+
+- **Broker:** Mosquitto publishes about 70 `$SYS/broker/...` topics every 10 s
+  (`sys_interval` in `mosquitto.conf`). The bridge stores every numeric one under its
+  topic minus the `$SYS/broker/` prefix (`19010 seconds` becomes 19010; the version
+  string is skipped). Counters such as `publish/messages/dropped` are cumulative since
+  the broker started; the `load/.../1min` values are Mosquitto's own moving averages per
+  minute.
+- **Clients:** counters published as a flat JSON object on `lab/stats/<source>`, e.g.
+  `{"published": 120, "acked": 120}` (model `ClientStats` in `models.py`). Invalid
+  payloads are logged and skipped. The simulator and the ingest publish theirs from the
+  next PR on.
+
+The bridge is independent of the ingest, so broker metrics keep coming while the ingest
+is down. It writes roughly half a million rows a day; retention comes with the
+retention task.
+
+```sh
+# latest value of a few broker metrics
+just psql -c "select distinct on (name) name, value, time from metric
+  where source = 'broker' and name in ('clients/connected', 'publish/messages/dropped', 'store/messages/count')
+  order by name, time desc"
+```
+
 ## Quick start
 
 Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/),
@@ -580,6 +617,7 @@ uv sync
 just sync-sensors  # sensor metadata from sensors.yaml -> DB (required: unknown sensors are dead-lettered)
 just ingest      # terminal 1: MQTT -> TimescaleDB
 just sim         # terminal 2: live simulated sensors
+just metrics     # optional, terminal 3: broker metrics -> TimescaleDB
 just backfill 1  # optional: one day of history (12,960 rows with the example sim.yaml)
 ```
 
@@ -598,6 +636,7 @@ Run `just` to list all recipes:
 | `just refresh-rollups <since>` | refresh both rollups from a time on (changes older than their 1-day window) |
 | `just jobs` | TimescaleDB background jobs (spike check, rollup refresh policies) and their last runs |
 | `just ingest` | run the ingest service (MQTT → TimescaleDB) |
+| `just metrics` | run the metrics bridge (`$SYS` and client counters → `metric` table) |
 | `just dead-letters` | list the latest rejected uplinks |
 | `just replay-dead-letters` | re-run rejected uplinks through the ingest; deletes the accepted ones |
 | `just watch [topic]` | print broker messages matching a topic filter (default `#`) |
@@ -667,7 +706,8 @@ src/main.py                 ingest entry point
 src/mqtt_lab/db.py          DB connection
 db/migrations/              database schema (dbmate SQL migrations)
 src/mqtt_lab/subscriber.py  MQTT → reading table; rejects → dead_letter, replay
-src/mqtt_lab/models.py      ChirpStack uplink models (message contract)
+src/mqtt_lab/metrics.py     $SYS + client counters → metric table (mqtt-lab-metrics)
+src/mqtt_lab/models.py      message contracts: ChirpStack uplink, client stats
 src/mqtt_lab/mapping.py     uplink → reading rows
 src/mqtt_lab/sensors.py     sensors.yaml models + sync into sensor / sensor_config
 src/mqtt_lab/admin.py       mqtt-lab-admin CLI (sync-sensors, replay-dead-letters)

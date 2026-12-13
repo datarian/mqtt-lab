@@ -26,7 +26,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 ```
 ★ sensor simulator ──► ★ ChirpStack v4 (+ gateway bridge, Redis) ──► Mosquitto ──► ingest (subscriber.py) ──► TimescaleDB ──► Grafana
                                                                        │                                  ▲
-                                                                       └── $SYS topics ──► ★ broker metrics ┘
+                                                                       └── $SYS topics ──► metrics bridge ──┘
 ```
 
 | Component | Where | Status |
@@ -41,7 +41,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; `reading.sensor_id` references `sensor` |
 | Data-quality checks | `config_flags()`, `spike_check()` + `spike_job` (migrations), `subscriber.py` | out-of-range and no-config bits set on insert; spike bit by a TimescaleDB job (every minute, 6 h window); flatline, gap, drift missing |
 | Rollups / retention | `reading_5m`, `reading_1h` (migrations), `just refresh-rollups` | continuous aggregates (clean-only avg/min/max, flag counts), real-time, 1-day refresh policies; retention missing |
-| Broker metrics | — | missing |
+| Broker metrics | `src/mqtt_lab/metrics.py`, `just metrics`, `metric` table | numeric `$SYS/broker/#` values and `lab/stats/+` client counters stored; clients don't publish stats yet; no dashboard yet |
 
 ## Repository layout
 
@@ -54,7 +54,8 @@ src/main.py                # entry point: DB connection + MQTT loop
 src/mqtt_lab/db.py    # DB connection only
 db/migrations/             # schema: dbmate SQL migrations
 src/mqtt_lab/subscriber.py  # MQTT → reading table; rejects → dead_letter, replay
-src/mqtt_lab/models.py     # ChirpStack uplink models (message contract)
+src/mqtt_lab/metrics.py     # $SYS + client counters → metric table
+src/mqtt_lab/models.py     # message contracts: ChirpStack uplink, client stats
 src/mqtt_lab/mapping.py    # uplink -> reading rows
 src/mqtt_lab/sensors.py    # sensors.yaml models + sync
 src/mqtt_lab/admin.py      # mqtt-lab-admin CLI
@@ -71,6 +72,7 @@ just up                       # broker, db, grafana; applies DB migrations
 uv sync                       # Python deps
 just sync-sensors             # sensor metadata from sensors.yaml -> DB
 just ingest                   # ingest service (runs on the host)
+just metrics                  # broker metrics + client counters -> metric table
 just watch 'lab/#'            # print broker traffic for a topic filter
 just dead-letters              # rejected uplinks (replay: just replay-dead-letters)
 uv run pre-commit install     # once: ruff format + pyright on every commit
@@ -252,8 +254,9 @@ older late data, including every backfill, is rechecked by hand
   the clients: the simulator counts publishes vs. PUBACKs (`on_publish` fires on PUBACK
   for QoS 1), and the ingest counts messages received vs. rows actually inserted
   (inserted vs. dropped as duplicates).
-- Open: how broker metrics are stored. Either a small `$SYS` → TimescaleDB bridge
-  (no new stack) or Prometheus + a Mosquitto exporter (more standard, more containers).
+- Broker metrics (decided): a small `$SYS` → TimescaleDB bridge (`just metrics`) writes
+  the `metric` table; client counters travel over MQTT (`lab/stats/<source>`,
+  `ClientStats`) and are stored by the same bridge. No Prometheus.
 - Grafana datasources and dashboards are provisioned from `grafana/provisioning/`, never
   created by hand. The datasource has the fixed uid `timescaledb`; reference it by uid
   in dashboard JSON.
@@ -270,7 +273,7 @@ Ask the owner before implementing any of these:
    simulator publishes it directly for now, real ChirpStack is added later.
 3. **Duplicate-with-different-value policy** (see Idempotency).
 4. **Data-quality execution:** ~~flag encoding~~ (decided: bitmask, see Data quality); per-message checks run in the insert (`config_flags()`); windowed checks run as scheduled SQL jobs (decided with spike).
-5. **Broker metrics storage:** `$SYS` bridge into TimescaleDB vs. Prometheus.
+5. ~~**Broker metrics storage**~~ (decided): `$SYS` bridge into TimescaleDB (`metric` table, `just metrics`).
 6. ~~**Schema management**~~ (decided): dbmate, plain SQL migrations in `db/migrations/`,
    run by a one-shot Compose service.
 
@@ -336,7 +339,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 
 ### Grafana
 - [x] TimescaleDB datasource provisioned from `grafana/provisioning/datasources/`
-- [ ] Broker metrics pipeline (open decision 5)
+- [x] Broker metrics pipeline (`$SYS` bridge, `metric` table, `just metrics`)
 - [ ] Dashboard: sensor readings (raw + rollups, flags highlighted, gaps visible)
 - [ ] Dashboard: broker status (clients, msg rates, dropped, stored, published vs. acknowledged)
 - [ ] Provision dashboards as JSON in the repo
