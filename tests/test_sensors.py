@@ -6,10 +6,15 @@ import pytest
 from pydantic import ValidationError
 
 from mqtt_lab.sensors import (
+    PeriodConflict,
+    PeriodPlan,
+    PeriodRow,
     SensorEntry,
     SensorsFile,
     SyncResult,
     load_sensors,
+    period_rows,
+    plan_periods,
     sync_sensors,
 )
 from mqtt_lab.sim.config import load_config
@@ -105,6 +110,74 @@ def test_invalid_sensor_is_rejected(sensor, message):
 def test_duplicate_sensor_is_rejected():
     with pytest.raises(ValidationError, match="duplicate sensor: s/temperature"):
         SensorsFile.model_validate({"sensors": [_sensor(), _sensor()]})
+
+
+def _row(lower=None, upper=None, **thresholds) -> PeriodRow:
+    return PeriodRow(lower, upper, "degC", None, 40.0, None, None, None, None)._replace(
+        **thresholds
+    )
+
+
+def test_period_rows_follow_the_configs():
+    entry = SensorEntry.model_validate(
+        _sensor(_config(valid_max=40), _config(valid_from=T1, valid_max=35, max_rate=1))
+    )
+    assert period_rows(entry) == [
+        _row(None, T1),
+        _row(T1, None, valid_max=35.0, max_rate=1.0),
+    ]
+
+
+def test_identical_periods_change_nothing():
+    stored = [_row(None, T1), _row(T1, None, valid_max=35.0)]
+    assert plan_periods(stored, list(stored)) == PeriodPlan()
+
+
+def test_first_sync_appends_everything_and_rechecks_all_readings():
+    wanted = [_row(None, T1), _row(T1, None)]
+    assert plan_periods([], wanted) == PeriodPlan(
+        append=wanted, changed=True, recheck_from=None
+    )
+
+
+def test_new_period_closes_the_open_one_and_rechecks_from_its_start():
+    new = _row(T1, None, valid_max=35.0)
+    assert plan_periods([_row(None, None)], [_row(None, T1), new]) == PeriodPlan(
+        close_at=T1, append=[new], changed=True, recheck_from=T1
+    )
+
+
+def test_retiring_closes_the_open_period():
+    assert plan_periods([_row(None, None)], [_row(None, T2)]) == PeriodPlan(
+        close_at=T2, changed=True, recheck_from=T2
+    )
+
+
+@pytest.mark.parametrize(
+    "stored, wanted",
+    [
+        # threshold changed in a closed period
+        (
+            [_row(None, T1), _row(T1, None)],
+            [_row(None, T1, valid_max=35.0), _row(T1, None)],
+        ),
+        # threshold changed in the open period
+        ([_row(None, None)], [_row(None, None, valid_max=35.0)]),
+        # start moved
+        ([_row(None, T1), _row(T1, None)], [_row(None, T2), _row(T2, None)]),
+        # period removed
+        ([_row(None, T1), _row(T1, None)], [_row(None, None)]),
+        # un-retired
+        ([_row(None, T2)], [_row(None, None)]),
+        # closed period extended
+        ([_row(None, T1)], [_row(None, T2)]),
+        # closing the open period while also editing it
+        ([_row(None, None)], [_row(None, T1, valid_max=35.0), _row(T1, None)]),
+    ],
+)
+def test_changes_to_stored_periods_are_refused(stored, wanted):
+    with pytest.raises(PeriodConflict):
+        plan_periods(stored, wanted)
 
 
 class FakeCursor:

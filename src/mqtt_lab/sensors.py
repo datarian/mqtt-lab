@@ -1,10 +1,10 @@
 """Sensor metadata: `sensors.yaml`, validated with pydantic, and its sync into the DB."""
 
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
-from typing import Self
+from typing import NamedTuple, Self
 
 import psycopg
 import yaml
@@ -85,6 +85,83 @@ class SensorsFile(_Strict):
 
 def load_sensors(path: Path) -> SensorsFile:
     return SensorsFile.model_validate(yaml.safe_load(path.read_text()))
+
+
+class PeriodRow(NamedTuple):
+    """One validity period as stored in sensor_config (NULL bound = unbounded)."""
+
+    lower: datetime | None
+    upper: datetime | None
+    unit: str
+    valid_min: float | None
+    valid_max: float | None
+    expected_interval: timedelta | None
+    max_rate: float | None
+    flatline_window: timedelta | None
+    flatline_tolerance: float | None
+
+
+def period_rows(sensor: SensorEntry) -> list[PeriodRow]:
+    return [
+        PeriodRow(
+            lower,
+            upper,
+            c.unit,
+            c.valid_min,
+            c.valid_max,
+            c.expected_interval,
+            c.max_rate,
+            c.flatline_window,
+            c.flatline_tolerance,
+        )
+        for lower, upper, c in sensor.periods()
+    ]
+
+
+class PeriodConflict(ValueError):
+    """The file would change a stored period; stored periods are append-only."""
+
+
+@dataclass
+class PeriodPlan:
+    close_at: datetime | None = None  # new upper bound for the stored open period
+    append: list[PeriodRow] = field(default_factory=list)
+    changed: bool = False
+    recheck_from: datetime | None = None  # with changed: None = all readings
+
+
+def plan_periods(stored: list[PeriodRow], wanted: list[PeriodRow]) -> PeriodPlan:
+    """What to write so the DB matches the file, without changing stored periods.
+
+    Allowed: appending periods, and closing the stored open period (its upper bound
+    goes from unbounded to the next period's start or retired_at).
+    """
+    if len(wanted) < len(stored):
+        raise PeriodConflict(
+            f"{len(stored)} periods stored, the file has only {len(wanted)}"
+        )
+    close_at = None
+    for i, (have, want) in enumerate(zip(stored, wanted)):
+        closing = (
+            i == len(stored) - 1
+            and have.upper is None
+            and want.upper is not None
+            and have._replace(upper=want.upper) == want
+        )
+        if closing:
+            close_at = want.upper
+        elif have != want:
+            start = have.lower.isoformat() if have.lower else "-infinity"
+            raise PeriodConflict(
+                f"stored period starting {start} differs from the file; "
+                "stored periods are append-only"
+            )
+    append = wanted[len(stored) :]
+    if close_at is not None:
+        return PeriodPlan(close_at, append, changed=True, recheck_from=close_at)
+    if append:
+        return PeriodPlan(append=append, changed=True, recheck_from=append[0].lower)
+    return PeriodPlan()
 
 
 @dataclass
