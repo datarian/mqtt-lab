@@ -49,7 +49,7 @@ State lives in named volumes, so it survives `docker compose down` / `up`
 ```mermaid
 flowchart TB
     subgraph host["Host (macOS)"]
-        ingest["Ingest service<br/>uv run python src/main.py"]
+        ingest["Ingest service<br/>just ingest"]
         conf["mosquitto.conf"]
         prov["grafana/provisioning/"]
     end
@@ -90,13 +90,26 @@ sequenceDiagram
 
 ## Quick start
 
-Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/).
+Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/),
+[just](https://just.systems).
 
 ```sh
-docker compose up -d          # Mosquitto :1883, TimescaleDB :5432, Grafana :3000
+just up          # Mosquitto :1883, TimescaleDB :5432, Grafana :3000
 uv sync
-uv run python src/main.py     # start the ingest service
+just ingest      # start the ingest service
+just watch       # in another terminal: print all broker traffic
 ```
+
+Run `just` to list all recipes:
+
+| Recipe | What it does |
+|---|---|
+| `just up` / `just down` | start / stop the stack (data stays in the volumes) |
+| `just logs [service…]` | follow container logs |
+| `just ingest` | run the ingest service (MQTT → TimescaleDB) |
+| `just watch [topic]` | print broker messages matching a topic filter (default `#`) |
+| `just psql` | psql shell on the database |
+| `just check` | run the pre-commit hooks on all files |
 
 Publish a test reading:
 
@@ -128,7 +141,7 @@ uv run pre-commit install      # once per clone
 
 Every commit runs `ruff format` and `pyright` (see `.pre-commit-config.yaml`). If
 `ruff format` changes files, the commit is aborted: re-stage and commit again.
-Run the hooks by hand with `uv run pre-commit run --all-files`.
+Run the hooks by hand with `just check`.
 
 ## Repository layout
 
@@ -141,4 +154,5 @@ src/mqtt_lab/db.py          DB connection and schema bootstrap
 src/mqtt_lab/subscriber.py  MQTT → reading table
 AGENTS.md                   conventions, design notes, task list
 .pre-commit-config.yaml     ruff format + pyright on every commit
+justfile                    shortcuts: `just` lists them
 ```

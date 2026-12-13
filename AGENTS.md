@@ -58,12 +58,16 @@ src/mqtt_lab/subscriber.py  # MQTT → reading table
 ## Running locally
 
 ```sh
-docker compose up -d          # broker, db, grafana
+just up                       # broker, db, grafana
 uv sync                       # Python deps
-uv run python src/main.py     # ingest service (runs on the host)
-uv run pre-commit install    # once: ruff format + pyright on every commit
-uv run pre-commit run --all-files
+just ingest                   # ingest service (runs on the host)
+just watch 'lab/#'            # print broker traffic for a topic filter
+uv run pre-commit install     # once: ruff format + pyright on every commit
+just check                    # run the hooks on all files
 ```
+
+All everyday commands are recipes in the `justfile` (`just` lists them). When adding a
+runnable component (simulator, jobs), add a recipe for it and list it in the README.
 
 - Grafana: http://localhost:3000 (admin/admin on first login).
 - Postgres: `postgres` / `lab`, database `postgres`.
@@ -275,5 +279,6 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [ ] README with a quick start
 - [x] Dev dependency group (`ruff`, `pyright`, `pre-commit`)
 - [x] Pre-commit hook: `ruff format` + `pyright`
+- [x] `justfile` with recipes for the stack, ingest, watching traffic, psql, checks
 - [ ] Tests (at least for payload parsing, quality checks, idempotent insert)
 - [ ] Initial commit (repo has no commits yet)
