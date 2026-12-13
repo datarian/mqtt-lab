@@ -28,6 +28,10 @@ logs *services:
 ingest:
     uv run python src/main.py
 
+# Store broker ($SYS) metrics and client counters in the `metric` table
+metrics:
+    uv run mqtt-lab-metrics
+
 # List the latest 20 rejected uplinks (dead letters); payloads via `just psql`
 dead-letters:
     docker compose exec db psql -U postgres -c "select id, received_at, reason, topic, left(replace(detail, E'\n', ' '), 100) as detail from dead_letter order by id desc limit 20"
