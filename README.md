@@ -488,6 +488,22 @@ is flagged; a level shift (jump without return) is not, and neither is a jump af
 gap, because the long Δt keeps the rate small. Readings without `max_rate` or without
 a neighbour on both sides are never spikes.
 
+Known limitations: the check sees only one neighbour on each side, so it misjudges
+spikes that come close together.
+
+- A normal reading between two spikes in the same direction looks like a spike
+  itself and is flagged too. For example, in `16.5, 8.5, 16.5, 8.4, 16.5` the middle
+  `16.5` gets the bit along with both `8.x` readings (seen in a live run with the
+  [spike fault](#faults) at `p: 0.3`).
+- Two consecutive spikes in the same direction look like a short level shift: neither
+  is flagged.
+- The newest reading has no successor yet; it is judged on the first job run after
+  the next reading arrives.
+
+At realistic fault rates the first two cases are rare, since spikes must arrive back
+to back or one reading apart. A check against the median of a wider window (a Hampel
+filter) would resolve them, at the cost of waiting for more later readings.
+
 The check needs the *next* reading, so it can't run at insert. It runs in the
 database: the function `spike_check(from, to, sensor_id)` re-evaluates the `spike` bit
 for a time range, and a TimescaleDB job (`spike_job`) calls it every minute for the
