@@ -236,6 +236,7 @@ running); a changed `broker` needs a restart.
 | `devices[].signals.<name>.daily_amplitude` | `0` | amplitude of the daily cycle |
 | `devices[].signals.<name>.noise` | `0` | standard deviation of gaussian noise |
 | `devices[].signals.<name>.decimals` | `2` | rounding |
+| `devices[].signals.<name>.faults.out_of_range.p` / `.value` | off | value fault, see [Faults](#faults) |
 | `devices[].faults.duplicate.p` / `.copies` | off / `1` | fault injection, see [Faults](#faults) |
 | `devices[].faults.late.p` / `.delay` | off | fault injection, see [Faults](#faults) |
 | `devices[].faults.outage.p` / `.duration` / `.mode` | off / required / `offline` | fault injection, see [Faults](#faults) |
@@ -283,9 +284,9 @@ sequenceDiagram
 
 ### Faults
 
-Faults are configured per device under `faults:` and, like everything else in
-`sim.yaml`, can be switched on and off while `just sim` runs. They apply to `backfill`
-too. Fault decisions use their own seeded random generator, so turning a fault on
+Transport faults are configured per device under `faults:`, value faults per signal
+under `signals.<name>.faults:`. Like everything else in `sim.yaml`, they can be switched
+on and off while `just sim` runs. They apply to `backfill` too. Fault decisions use their own seeded random generator, so turning a fault on
 doesn't change the generated values.
 
 | Fault | Config | What it simulates |
@@ -293,9 +294,11 @@ doesn't change the generated values.
 | `duplicate` | `{p: 0.05, copies: 2}` | with probability `p` per uplink, `copies` extra byte-identical messages (same `deduplicationId`, same `fCnt`), as with QoS 1 redelivery |
 | `late` | `{p: 0.05, delay: 2h}` | with probability `p`, the reading is held back and sent `delay` later: `measured_at` keeps the measurement time, `time` is when it was sent, and `fCnt` is the next frame counter at sending (like a device forwarding buffered readings) |
 | `outage` | `{p: 0.002, duration: 30m, mode: offline}` | with probability `p` per reading, an outage starts: every reading scheduled within `duration` is lost. `offline`: the device doesn't transmit, `fCnt` has no gap. `lost`: uplinks are sent but lost on the way, so `fCnt` jumps by the number lost |
+| `out_of_range` (per signal) | `{p: 0.01, value: -999}` | with probability `p` per reading, the signal reports `value` (e.g. a sensor error code) instead of the simulated value; the ingest flags it `out_of_range` if `value` is outside the sensor's range (see [Data quality](#data-quality)) |
 
 `sim.yaml` has commented-out examples: `duplicate` on `river-probe-1`, `late` on
-`river-probe-2`, `outage` on `lake-probe-1`; uncomment one to try. Every outage start is
+`river-probe-2`, `outage` on `lake-probe-1`, `out_of_range` on `river-probe-1` temperature;
+uncomment one to try. Every outage start is
 logged with device, mode and end time.
 The simulator's log line then reads `published N (incl. D duplicates), acked N`, and the
 ingest logs `0 rows inserted` for each duplicate: the primary key absorbs them.

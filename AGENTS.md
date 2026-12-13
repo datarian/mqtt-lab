@@ -36,7 +36,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource provisioned, no dashboards |
 | Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | ChirpStack uplinks → `reading`; rejected uplinks go to `dead_letter` (`just replay-dead-letters`); no persistent session yet |
 | Schema | `db/migrations/` (dbmate) | `reading` hypertable, `sensor` + `sensor_config`, `dead_letter`; applied by `just up` |
-| Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage` |
+| Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage`, `out_of_range` |
 | ChirpStack v4 | — | missing |
 | Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; `reading.sensor_id` references `sensor` |
 | Data-quality checks | `config_flags()` (migration), `subscriber.py` | out-of-range and no-config bits set on insert; spike, flatline, gap, drift missing |
@@ -273,7 +273,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 
 ### Simulation
 - [x] Sensor simulator: several sites and signals, configurable interval (YAML, hot reload)
-- [~] Fault injection: `duplicate`, `late`, `outage` (modes `offline`/`lost`) done; out-of-range values, spikes, flatlines, slow drift still to do. Fault logic lives in `sim/faults.py` (`plan_reading()` decides all faults for one scheduled reading, shared by run and backfill) with its own seeded RNG per device; transport faults per device, value faults per signal (schema sketch in the simulator spec). `fCnt` always follows transmission order (late uplinks get the next counter when sent), so later fCnt-gap detection means lost packets, not late ones
+- [~] Fault injection: `duplicate`, `late`, `outage` (modes `offline`/`lost`) and value fault `out_of_range` (per signal) done; spikes, flatlines, slow drift still to do. Fault logic lives in `sim/faults.py` (`plan_reading()` decides all faults for one scheduled reading, shared by run and backfill) with its own seeded RNG per device; transport faults per device, value faults per signal (schema sketch in the simulator spec). `fCnt` always follows transmission order (late uplinks get the next counter when sent), so later fCnt-gap detection means lost packets, not late ones
 - [x] Backfill of historic data (`just backfill`)
 - [~] Client-side publish/PUBACK counters (logged every minute, not yet exported for the dashboard)
 

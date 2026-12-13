@@ -14,6 +14,9 @@ devices:
     # faults: { duplicate: { p: 0.05, copies: 2 } }
     signals:
       temperature: { base: 12.0, daily_amplitude: 3.0, noise: 0.1, decimals: 2 }
+      # Out-of-range values: replace the line above with this one (1% of readings report -999,
+      # which the ingest flags out_of_range):
+      # temperature: { base: 12.0, daily_amplitude: 3.0, noise: 0.1, decimals: 2, faults: { out_of_range: { p: 0.01, value: -999 } } }
       conductivity: { base: 350, noise: 5, decimals: 0 }
       ph: { base: 8.1, daily_amplitude: 0.15, noise: 0.02, decimals: 2 }
   - dev_eui: "0004a30b001a2b3d"
