@@ -91,7 +91,10 @@ class Publisher:
         )
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties) -> None:
-        log.warning("disconnected from broker (%s); paho will reconnect", reason_code)
+        if reason_code.is_failure:
+            log.warning("lost broker connection (%s); paho will reconnect", reason_code)
+        else:
+            log.info("disconnected from broker (%s)", reason_code)
 
     def _on_publish(self, client, userdata, mid, reason_code, properties) -> None:
         self.acked += 1  # QoS 1: fires on PUBACK
