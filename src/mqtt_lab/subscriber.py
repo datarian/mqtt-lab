@@ -1,4 +1,4 @@
-"""Ingest: ChirpStack uplink events from MQTT -> `reading` table."""
+"""Ingest: ChirpStack uplink events from MQTT -> `reading`; rejects -> `dead_letter`."""
 
 import functools
 import logging
@@ -19,6 +19,16 @@ _INSERT = (
     "INSERT INTO reading (time, site, signal, value) VALUES (%s, %s, %s, %s) "
     "ON CONFLICT DO NOTHING"  # idempotent: duplicates hit the primary key
 )
+_INSERT_DEAD_LETTER = (
+    "INSERT INTO dead_letter (topic, payload, reason, detail) VALUES (%s, %s, %s, %s)"
+)
+
+# Errors caused by the message itself. Anything else (e.g. DB errors) propagates.
+REJECTIONS = (ValidationError, MappingError)
+
+
+def rejection_reason(e: Exception) -> str:
+    return "invalid_payload" if isinstance(e, ValidationError) else "unmappable"
 
 
 def store_uplink(conn: psycopg.Connection, payload: bytes | bytearray) -> int:
@@ -29,6 +39,15 @@ def store_uplink(conn: psycopg.Connection, payload: bytes | bytearray) -> int:
             _INSERT, [(r.time, r.site, r.signal, r.value) for r in readings]
         )
         return cur.rowcount
+
+
+def store_dead_letter(
+    conn: psycopg.Connection, topic: str, payload: bytes | bytearray, e: Exception
+) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            _INSERT_DEAD_LETTER, (topic, bytes(payload), rejection_reason(e), str(e))
+        )
 
 
 def on_connect(client: mqtt.Client, userdata, flags, reason_code, properties) -> None:
@@ -45,8 +64,9 @@ def on_message(
 ) -> None:
     try:
         inserted = store_uplink(conn, msg.payload)
-    except (ValidationError, MappingError) as e:
-        log.error("skipping uplink on %s: %s", msg.topic, e)
+    except REJECTIONS as e:
+        log.error("dead-lettering uplink on %s: %s", msg.topic, e)
+        store_dead_letter(conn, msg.topic, msg.payload, e)
         return
     log.info("%s: %d rows inserted", msg.topic, inserted)
 

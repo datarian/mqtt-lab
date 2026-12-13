@@ -28,6 +28,10 @@ logs *services:
 ingest:
     uv run python src/main.py
 
+# List the latest 20 rejected uplinks (dead letters); payloads via `just psql`
+dead-letters:
+    docker compose exec db psql -U postgres -c "select id, received_at, reason, topic, left(replace(detail, E'\n', ' '), 100) as detail from dead_letter order by id desc limit 20"
+
 # Run the sensor simulator (edit the config while it runs: changes apply live)
 sim config='sim.yaml':
     uv run mqtt-lab-sim run --config {{config}}
