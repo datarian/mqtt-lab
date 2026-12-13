@@ -17,29 +17,73 @@ log = logging.getLogger(__name__)
 UPLINK_TOPIC = "application/+/device/+/event/up"  # all applications, all devices
 
 _INSERT = (
-    "INSERT INTO reading (time, site, signal, value) VALUES (%s, %s, %s, %s) "
+    "INSERT INTO reading (time, sensor_id, value) VALUES (%s, %s, %s) "
     "ON CONFLICT DO NOTHING"  # idempotent: duplicates hit the primary key
 )
 _INSERT_DEAD_LETTER = (
     "INSERT INTO dead_letter (topic, payload, reason, detail) VALUES (%s, %s, %s, %s)"
 )
 
+
+class UnknownSensorError(Exception):
+    """The uplink has readings for (site, signal) pairs missing from `sensor`."""
+
+
 # Errors caused by the message itself. Anything else (e.g. DB errors) propagates.
-REJECTIONS = (ValidationError, MappingError)
+REJECTIONS = (ValidationError, MappingError, UnknownSensorError)
 
 
 def rejection_reason(e: Exception) -> str:
-    return "invalid_payload" if isinstance(e, ValidationError) else "unmappable"
+    if isinstance(e, ValidationError):
+        return "invalid_payload"
+    return "unknown_sensor" if isinstance(e, UnknownSensorError) else "unmappable"
 
 
-def store_uplink(conn: psycopg.Connection, payload: bytes | bytearray) -> int:
-    """Insert one row per signal; returns rows inserted (duplicates excluded)."""
-    readings = to_readings(UplinkEvent.model_validate_json(payload))
-    with conn.cursor() as cur:
-        cur.executemany(
-            _INSERT, [(r.time, r.site, r.signal, r.value) for r in readings]
-        )
-        return cur.rowcount
+class SensorIds:
+    """(site, signal) -> sensor.id. Known sensors are cached; unknown ones are looked
+    up again each time, so a later `just sync-sensors` works without a restart."""
+
+    def __init__(self, conn: psycopg.Connection) -> None:
+        self._conn = conn
+        self._ids: dict[tuple[str, str], int] = {}
+
+    def resolve(self, site: str, signal: str) -> int | None:
+        key = (site, signal)
+        if key not in self._ids:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id FROM sensor WHERE site = %s AND signal = %s", key
+                )
+                row = cur.fetchone()
+            if row is None:
+                return None
+            self._ids[key] = row[0]
+        return self._ids[key]
+
+
+def store_uplink(
+    conn: psycopg.Connection, payload: bytes | bytearray, sensors: SensorIds
+) -> int:
+    """Insert one row per known signal; returns rows inserted (duplicates excluded).
+
+    Readings of unknown sensors are not stored; after the known ones are, the uplink
+    is rejected with UnknownSensorError so it ends up in `dead_letter` for replay.
+    """
+    rows, unknown = [], []
+    for r in to_readings(UplinkEvent.model_validate_json(payload)):
+        sensor_id = sensors.resolve(r.site, r.signal)
+        if sensor_id is None:
+            unknown.append(f"{r.site}/{r.signal}")
+        else:
+            rows.append((r.time, sensor_id, r.value))
+    inserted = 0
+    if rows:
+        with conn.cursor() as cur:
+            cur.executemany(_INSERT, rows)
+            inserted = cur.rowcount
+    if unknown:
+        raise UnknownSensorError(f"unknown sensor(s): {', '.join(unknown)}")
+    return inserted
 
 
 def store_dead_letter(
@@ -72,6 +116,7 @@ def replay_dead_letters(conn: psycopg.Connection) -> ReplayResult:
     Safe to repeat or run next to the ingest: inserts are idempotent.
     """
     result = ReplayResult()
+    sensors = SensorIds(conn)
     with conn.cursor() as cur:
         cur.execute("SELECT id, payload FROM dead_letter ORDER BY id")
         dead_letters = cur.fetchall()
@@ -79,7 +124,7 @@ def replay_dead_letters(conn: psycopg.Connection) -> ReplayResult:
         result.replayed += 1
         with conn.cursor() as cur:
             try:
-                result.inserted += store_uplink(conn, payload)
+                result.inserted += store_uplink(conn, payload, sensors)
             except REJECTIONS as e:
                 cur.execute(
                     "UPDATE dead_letter SET reason = %s, detail = %s WHERE id = %s",
@@ -101,10 +146,15 @@ def on_connect(client: mqtt.Client, userdata, flags, reason_code, properties) ->
 
 
 def on_message(
-    client: mqtt.Client, userdata, msg: mqtt.MQTTMessage, *, conn: psycopg.Connection
+    client: mqtt.Client,
+    userdata,
+    msg: mqtt.MQTTMessage,
+    *,
+    conn: psycopg.Connection,
+    sensors: SensorIds,
 ) -> None:
     try:
-        inserted = store_uplink(conn, msg.payload)
+        inserted = store_uplink(conn, msg.payload, sensors)
     except REJECTIONS as e:
         log.error("dead-lettering uplink on %s: %s", msg.topic, e)
         store_dead_letter(conn, msg.topic, msg.payload, e)
@@ -115,6 +165,8 @@ def on_message(
 def create_mqtt_subscriber(conn: psycopg.Connection) -> mqtt.Client:
     client = mqtt.Client(CallbackAPIVersion.VERSION2)
     client.on_connect = on_connect
-    client.on_message = functools.partial(on_message, conn=conn)
+    client.on_message = functools.partial(
+        on_message, conn=conn, sensors=SensorIds(conn)
+    )
     client.connect("localhost", 1883)
     return client

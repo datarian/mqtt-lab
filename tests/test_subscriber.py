@@ -3,9 +3,13 @@ import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
+
 from mqtt_lab.subscriber import (
     UPLINK_TOPIC,
     ReplayResult,
+    SensorIds,
+    UnknownSensorError,
     on_connect,
     on_message,
     replay_dead_letters,
@@ -29,22 +33,44 @@ class FakeCursor:
         self.conn.calls.append((query, params))
         if query.startswith("SELECT id, payload FROM dead_letter"):
             self.result = self.conn.dead_letters
+        elif query.startswith("SELECT id FROM sensor"):
+            sensor_id = self.conn.sensors.get(params)
+            self.result = [] if sensor_id is None else [(sensor_id,)]
 
     def executemany(self, query: str, params: list[tuple]) -> None:
         self.conn.calls.append((query, params))
         self.rowcount = len(params)
 
+    def fetchone(self) -> tuple | None:
+        return self.result[0] if self.result else None
+
     def fetchall(self) -> list[tuple]:
         return self.result
 
 
+SENSORS = {("limmat-zurich", "temperature"): 1, ("limmat-zurich", "conductivity"): 2}
+
+
 class FakeConn:
-    def __init__(self, dead_letters: list[tuple[int, bytes]] = []) -> None:
+    def __init__(
+        self,
+        dead_letters: list[tuple[int, bytes]] = [],
+        sensors: dict[tuple[str, str], int] = SENSORS,
+    ) -> None:
         self.calls: list[tuple[str, list[tuple] | tuple]] = []
         self.dead_letters = dead_letters
+        self.sensors = dict(sensors)
 
     def cursor(self) -> FakeCursor:
         return FakeCursor(self)
+
+
+def _lookups(conn: FakeConn) -> list:
+    return [p for q, p in conn.calls if q.startswith("SELECT id FROM sensor")]
+
+
+def _readings(conn: FakeConn) -> list:
+    return [p for q, p in conn.calls if q.startswith("INSERT INTO reading")]
 
 
 def _dead_letters(conn: FakeConn) -> list[tuple]:
@@ -58,14 +84,16 @@ def _message(payload: bytes, topic: str = "application/x/device/y/event/up"):
 def test_store_uplink_inserts_one_row_per_signal(uplink_json):
     conn = FakeConn()
 
-    inserted = store_uplink(conn, json.dumps(uplink_json).encode())  # type: ignore[arg-type]
+    inserted = store_uplink(conn, json.dumps(uplink_json).encode(), SensorIds(conn))  # type: ignore[arg-type]
 
     measured_at = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
-    query, params = conn.calls[0]
+    [(query, params)] = [
+        c for c in conn.calls if c[0].startswith("INSERT INTO reading")
+    ]
     assert "ON CONFLICT DO NOTHING" in query
     assert params == [
-        (measured_at, "limmat-zurich", "temperature", 12.31),
-        (measured_at, "limmat-zurich", "conductivity", 352.0),
+        (measured_at, 1, 12.31),
+        (measured_at, 2, 352.0),
     ]
     assert inserted == 2
 
@@ -73,7 +101,9 @@ def test_store_uplink_inserts_one_row_per_signal(uplink_json):
 def test_on_message_dead_letters_invalid_json(caplog):
     conn = FakeConn()
     with caplog.at_level(logging.ERROR):
-        on_message(None, None, _message(b"not json"), conn=conn)  # type: ignore[arg-type]
+        on_message(
+            None, None, _message(b"not json"), conn=conn, sensors=SensorIds(conn)
+        )  # type: ignore[arg-type]
     [(topic, payload, reason, detail)] = _dead_letters(conn)
     assert (topic, payload, reason) == (
         "application/x/device/y/event/up",
@@ -87,18 +117,29 @@ def test_on_message_dead_letters_invalid_json(caplog):
 def test_on_message_dead_letters_uplink_without_site_tag(uplink_json):
     uplink_json["deviceInfo"]["tags"] = {}
     conn = FakeConn()
-    on_message(None, None, _message(json.dumps(uplink_json).encode()), conn=conn)  # type: ignore[arg-type]
+    on_message(
+        None,
+        None,
+        _message(json.dumps(uplink_json).encode()),
+        conn=conn,
+        sensors=SensorIds(conn),
+    )  # type: ignore[arg-type]
     [(_, _, reason, detail)] = _dead_letters(conn)
     assert reason == "unmappable"
     assert "site" in detail
-    assert not any(q.startswith("INSERT INTO reading") for q, _ in conn.calls)
+    assert _readings(conn) == []
 
 
 def test_on_message_stores_valid_uplink(uplink_json):
     conn = FakeConn()
-    on_message(None, None, _message(json.dumps(uplink_json).encode()), conn=conn)  # type: ignore[arg-type]
-    assert len(conn.calls) == 1
-    assert conn.calls[0][0].startswith("INSERT INTO reading")
+    on_message(
+        None,
+        None,
+        _message(json.dumps(uplink_json).encode()),
+        conn=conn,
+        sensors=SensorIds(conn),
+    )  # type: ignore[arg-type]
+    assert len(_readings(conn)) == 1
     assert _dead_letters(conn) == []
 
 
@@ -145,3 +186,49 @@ def test_replay_result_summary():
     assert ReplayResult(replayed=12, accepted=9, inserted=27).summary() == (
         "replayed 12: 9 accepted (27 rows inserted), 3 still rejected"
     )
+
+
+def test_sensor_ids_caches_known_sensors():
+    conn = FakeConn()
+    sensors = SensorIds(conn)  # type: ignore[arg-type]
+    assert sensors.resolve("limmat-zurich", "temperature") == 1
+    assert sensors.resolve("limmat-zurich", "temperature") == 1
+    assert len(_lookups(conn)) == 1
+
+
+def test_sensor_ids_does_not_cache_unknown_sensors():
+    conn = FakeConn()
+    sensors = SensorIds(conn)  # type: ignore[arg-type]
+    assert sensors.resolve("limmat-zurich", "turbidity") is None
+    conn.sensors[("limmat-zurich", "turbidity")] = 3  # e.g. `just sync-sensors` ran
+    assert sensors.resolve("limmat-zurich", "turbidity") == 3
+
+
+def test_partial_uplink_stores_known_readings_and_dead_letters_the_uplink(uplink_json):
+    uplink_json["object"]["values"]["turbidity"] = 3.0
+    conn = FakeConn()
+
+    on_message(
+        None,
+        None,
+        _message(json.dumps(uplink_json).encode()),
+        conn=conn,
+        sensors=SensorIds(conn),
+    )  # type: ignore[arg-type]
+
+    [rows] = _readings(conn)
+    assert [(sensor_id, value) for _, sensor_id, value in rows] == [
+        (1, 12.31),
+        (2, 352.0),
+    ]
+    [(_, _, reason, detail)] = _dead_letters(conn)
+    assert reason == "unknown_sensor"
+    assert "limmat-zurich/turbidity" in detail
+    assert "limmat-zurich/temperature" not in detail
+
+
+def test_all_unknown_uplink_inserts_nothing(uplink_json):
+    conn = FakeConn(sensors={})
+    with pytest.raises(UnknownSensorError):
+        store_uplink(conn, json.dumps(uplink_json).encode(), SensorIds(conn))  # type: ignore[arg-type]
+    assert _readings(conn) == []
