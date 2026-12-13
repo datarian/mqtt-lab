@@ -1,0 +1,274 @@
+# AGENTS.md
+
+Guidance for coding agents working in this repository.
+
+## What this project is
+
+A self-contained demo of a distributed sensor network: simulated sensors publish
+readings over MQTT, an ingest service writes them to TimescaleDB, and Grafana shows
+both the readings and the health of the MQTT broker. Everything runs locally via
+Docker Compose; the Python services run on the host.
+
+The demo exists to show how to handle these concerns, so they matter more than features:
+
+1. **Idempotency**: the same message can arrive more than once (MQTT QoS 1, LoRaWAN
+   retransmissions, ChirpStack multi-gateway reception).
+2. **Data quality**: gaps, out-of-range values, spikes, flatlines, and a strategy for drift.
+3. **TimescaleDB lifecycle**: rollups (continuous aggregates), retention, late-arriving data.
+4. **Observability**: one Grafana dashboard with sensor readings *and* Mosquitto status.
+
+Sensor traffic is simulated. Nothing talks to real hardware.
+
+## Architecture
+
+Target data flow (★ = not built yet, see [Task list](#task-list)):
+
+```
+★ sensor simulator ──► ★ ChirpStack v4 (+ gateway bridge, Redis) ──► Mosquitto ──► ingest (subscriber.py) ──► TimescaleDB ──► Grafana
+                                                                       │                                  ▲
+                                                                       └── $SYS topics ──► ★ broker metrics ┘
+```
+
+| Component | Where | Status |
+|---|---|---|
+| Mosquitto 2 | `docker-compose.yaml`, `mosquitto.conf` | running, anonymous, no persistence |
+| TimescaleDB (PG16) | `docker-compose.yaml` service `db` | running, no volume |
+| Grafana OSS | `docker-compose.yaml` | running, datasource created by hand in the UI, nothing provisioned |
+| Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | minimal, see below |
+| Schema | `src/mqtt_lab/db.py` | single `reading` hypertable, created at startup |
+| Sensor simulator | — | missing |
+| ChirpStack v4 | — | missing |
+| Sensor metadata | — | missing |
+| Data-quality checks | — | missing (`flag` column exists, never set) |
+| Rollups / retention | — | missing |
+| Broker metrics | — | missing |
+
+## Repository layout
+
+```
+docker-compose.yaml        # mosquitto, db (timescaledb), grafana
+mosquitto.conf             # listener 1883, allow_anonymous true (lab only)
+pyproject.toml / uv.lock   # Python 3.13, managed with uv
+src/main.py                # entry point: DB connection + MQTT loop
+src/mqtt_lab/db.py    # connection + schema bootstrap
+src/mqtt_lab/subscriber.py  # MQTT → reading table
+```
+
+## Running locally
+
+```sh
+docker compose up -d          # broker, db, grafana
+uv sync                       # Python deps
+uv run python src/main.py     # ingest service (runs on the host)
+uv run ruff check . && uv run ruff format .
+```
+
+- Grafana: http://localhost:3000 (admin/admin on first login).
+- Postgres: `postgres` / `lab`, database `postgres`.
+
+### Hostnames: host vs. container
+
+- Code running **on the host** (everything under `src/`) uses `localhost:1883` and
+  `localhost:5432`.
+- Config running **inside a container** (Grafana datasources, ChirpStack config) uses
+  the Compose service names: `db:5432`, `mosquitto:1883`.
+- `db` does not resolve on the host. Don't "fix" a host-side connection error by
+  switching to `db`.
+
+### Known environment pitfalls (macOS + Colima)
+
+- **Bind mounts need the project folder shared with the Colima VM.** If
+  `~/.colima/default/colima.yaml` has an explicit `mounts:` list, it replaces the
+  default `$HOME` share. A missing share makes Docker create an empty *directory* at
+  the mount source, which shows up as "mount a directory onto a file". Check with
+  `docker run --rm -v "$PWD":/w alpine ls /w`.
+- **Local Homebrew Postgres steals `localhost:5432`.** A native Postgres bound to
+  `127.0.0.1`/`::1` wins over Colima's port forward, so host code silently talks to
+  the wrong server (symptoms: `create_hypertable ... does not exist`,
+  `role "postgres" does not exist`). Check with `lsof -nP -iTCP:5432 -sTCP:LISTEN`:
+  only the `ssh` (Colima) line should be listening. Several `postgresql@NN` Homebrew
+  services may be installed; `brew services list`.
+
+## Conventions
+
+### Working style (from the repo owner)
+
+- Ask before making non-trivial design decisions. Several are listed as open below;
+  don't settle them silently.
+- Simplest thing that works; no abstractions that weren't asked for.
+- Don't touch code unrelated to the task.
+- Small, single-topic PRs (aim for < ~250 changed lines, ~10 files). Never commit to
+  `main`; one feature branch per topic, merged locally by the owner (no remote yet).
+  Keep schema changes in separate commits from feature code.
+- Keep `README.md` current with every change, including its mermaid diagrams of the
+  system. Update the task list in this file as items get done.
+
+### Python
+
+- Python 3.13, `uv` for everything (`uv add`, `uv run`). Lint and format with `ruff`.
+- Libraries in use: `paho-mqtt` 2.x (always `CallbackAPIVersion.VERSION2`),
+  `psycopg` 3, `orjson`. Prefer these and the standard library over new dependencies.
+
+### MQTT
+
+- Current topic scheme: `lab/<site>/<signal>`, payload `{"t": <ISO-8601 timestamp>, "v": <number>}`.
+  The ingest subscribes to `lab/+/+` with QoS 1.
+- Once ChirpStack is in place, uplinks arrive on ChirpStack's application integration
+  topic (`application/<application_id>/device/<dev_eui>/event/up`) as JSON. Whether
+  `lab/...` is kept is an open decision (see below).
+
+### Database
+
+- Raw readings live in the `reading` hypertable, partitioned on `time`.
+  Primary key `(site, signal, time)`.
+- Treat raw readings as **immutable**: quality flags and corrections go in their own
+  columns or tables, never overwrite `value`. *(Proposed; confirm with the owner.)*
+- The schema is currently created with `CREATE ... IF NOT EXISTS` in `db.py` at
+  startup. There is no migration tool yet.
+
+## Topic notes
+
+### Idempotency
+
+**Now:** natural key `(site, signal, time)` plus `INSERT ... ON CONFLICT DO NOTHING`.
+Exact duplicates are dropped.
+
+**Gaps to address:**
+- A re-sent message with the same key but a *different* value is silently discarded.
+  Decide whether to keep first, keep last, or log the conflict.
+- `subscribe()` is called once after `connect()`, not in `on_connect`, so a reconnect
+  loses the subscription.
+- The client uses a clean session with a random client ID, so the broker queues nothing
+  while the ingest is down. QoS 1 only covers outages with a fixed `client_id` plus a
+  persistent session (MQTT 5 `clean_start=False` with a session expiry).
+- Mosquitto has no `persistence true` and no volume, so queued messages are lost when
+  the broker restarts.
+- With ChirpStack, `deduplicationId` and the device frame counter (`fCnt`) are the
+  natural dedup keys for uplinks.
+- The simulator should deliberately produce duplicates (re-publish, DUP flag) so
+  idempotency can be demonstrated.
+
+### Data quality
+
+`reading.flag smallint` exists but is never set. Intended checks:
+
+| Check | Needs | Notes |
+|---|---|---|
+| Out-of-range | per-sensor min/max (metadata) | per message, can run at ingest |
+| Spike | previous value(s), max rate of change | needs short per-series history |
+| Flatline | window of N readings, tolerance | windowed, batch/SQL |
+| Gap | expected reporting interval (metadata) | windowed; `time_bucket_gapfill` |
+| Drift | reference / co-located sensor or calibration events | correction stored as time-varying offset, applied on read |
+
+Open: a bitmask encoding for `flag`, and where checks run (in the subscriber
+per message vs. scheduled SQL jobs; probably both, split as in the table).
+
+### Rollups, retention, late data
+
+- Continuous aggregates over `reading` (e.g. 5 min / 1 h / 1 day: min, max, avg, count,
+  share of flagged readings).
+- Refresh policy windows (`start_offset`) set how late data can arrive and still be
+  folded into rollups automatically. Anything later needs a manual
+  `refresh_continuous_aggregate`. The simulator should produce late messages to show this.
+- Retention: drop raw chunks after a short period, keep rollups longer. The raw
+  retention period must be longer than the aggregates' refresh window, or late data
+  can be dropped before it is aggregated.
+- Optional: compression (columnstore) on older raw chunks. Note how it interacts with
+  late inserts.
+
+### Grafana / broker monitoring
+
+- Sensor panels: raw and rolled-up readings, with flagged points highlighted.
+- Broker panels from Mosquitto `$SYS/broker/...` (published every `sys_interval`
+  seconds): clients connected, messages received/sent, publish messages
+  received/sent/dropped, stored/retained message counts, load averages, bytes.
+- Mosquitto `$SYS` does **not** expose PUBACK counts. "Acknowledged" has to come from
+  the clients: the simulator counts publishes vs. PUBACKs (`on_publish` fires on PUBACK
+  for QoS 1), and the ingest counts messages received vs. rows actually inserted
+  (inserted vs. dropped as duplicates).
+- Open: how broker metrics are stored. Either a small `$SYS` → TimescaleDB bridge
+  (no new stack) or Prometheus + a Mosquitto exporter (more standard, more containers).
+- Grafana datasources and dashboards should be provisioned from files in the repo, not
+  created by hand.
+
+## Open decisions
+
+Ask the owner before implementing any of these:
+
+1. **ChirpStack integration depth:** full LoRaWAN path (simulated devices → gateway
+   bridge → ChirpStack → application MQTT topic) or simulation at the application
+   integration level only. Also whether ChirpStack shares the TimescaleDB container
+   (separate database) or gets its own Postgres. ChirpStack v4 also needs Redis.
+2. **Topic and payload contract:** keep `lab/<site>/<signal>`, switch to ChirpStack's
+   uplink topic, or support both.
+3. **Duplicate-with-different-value policy** (see Idempotency).
+4. **Data-quality execution:** ingest-time vs. scheduled SQL, and the flag encoding.
+5. **Broker metrics storage:** `$SYS` bridge into TimescaleDB vs. Prometheus.
+6. **Schema management:** keep bootstrap SQL in `db.py` or move to versioned SQL files.
+
+## Task list
+
+Legend: `[x]` done · `[~]` partial · `[ ]` not started.
+
+### Infrastructure
+- [x] Mosquitto, TimescaleDB, Grafana in Docker Compose
+- [ ] Named volumes for TimescaleDB and Grafana data (currently lost on container recreate)
+- [ ] Mosquitto persistence (`persistence true` + volume) so queued QoS 1 messages survive restarts
+- [ ] Pin image tags (`grafana/grafana-oss` is unpinned, `timescaledb:latest-pg16` floats)
+- [ ] ChirpStack v4 + gateway bridge + Redis in Compose (depends on open decision 1)
+- [ ] Move connection settings (DB DSN, broker host) out of the code into environment variables
+
+### Simulation
+- [ ] Sensor simulator: several sites and signals, configurable interval
+- [ ] Fault injection: duplicates, late/out-of-order messages, gaps, out-of-range values, spikes, flatlines, slow drift
+- [ ] Client-side publish/PUBACK counters for the monitoring dashboard
+
+### Ingest
+- [~] Subscriber writes `lab/+/+` to `reading` with QoS 1 (`subscriber.py`)
+- [ ] Subscribe in `on_connect` so subscriptions survive reconnects
+- [ ] Fixed client ID + persistent session
+- [ ] Handle malformed payloads/topics without crashing the loop
+- [ ] Replace `print` with `logging`
+- [ ] Ingest counters (received, inserted, duplicate, rejected)
+- [ ] ChirpStack uplink parsing (depends on open decisions 1–2)
+- [ ] Single entry point: `pyproject.toml` `[project.scripts]` points at the stub
+      `mqtt_lab:main`, while the real entry is `src/main.py`
+
+### Idempotency
+- [~] Natural-key dedup via primary key + `ON CONFLICT DO NOTHING`
+- [ ] Policy for conflicting duplicates (open decision 3)
+- [ ] Demonstrate redelivery after ingest outage (persistent session) and after broker restart (persistence)
+
+### Sensor metadata
+- [ ] `sensor` table: site, signal, unit, valid min/max, expected interval, max rate of change, flatline tolerance, active period
+- [ ] Calibration/reference events table for drift correction
+- [ ] Link `reading` to sensor metadata (FK or join key)
+
+### Data quality
+- [ ] Flag bitmask definition (open decision 4)
+- [ ] Out-of-range check
+- [ ] Spike check
+- [ ] Flatline check
+- [ ] Gap detection (view or job based on expected interval)
+- [ ] Drift strategy: reference comparison + stored offset correction, applied on read
+
+### TimescaleDB lifecycle
+- [x] `reading` hypertable on `time`
+- [ ] Continuous aggregates (e.g. 5 min, 1 h, 1 day)
+- [ ] Refresh policies sized for expected lateness, plus a documented manual refresh for very late data
+- [ ] Retention policy on raw data (longer than the refresh window), longer retention on aggregates
+- [ ] Optional: compression on old raw chunks
+
+### Grafana
+- [~] Postgres datasource (created by hand, not in the repo)
+- [ ] Provision datasources from files in the repo
+- [ ] Broker metrics pipeline (open decision 5)
+- [ ] Dashboard: sensor readings (raw + rollups, flags highlighted, gaps visible)
+- [ ] Dashboard: broker status (clients, msg rates, dropped, stored, published vs. acknowledged)
+- [ ] Provision dashboards as JSON in the repo
+
+### Project hygiene
+- [ ] README with a quick start
+- [ ] Move `ruff` from runtime dependencies to a dev dependency group
+- [ ] Tests (at least for payload parsing, quality checks, idempotent insert)
+- [ ] Initial commit (repo has no commits yet)
