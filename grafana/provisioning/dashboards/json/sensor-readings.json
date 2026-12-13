@@ -1,0 +1,563 @@
+{
+  "uid": "sensor-readings",
+  "title": "Sensor readings",
+  "tags": [
+    "mqtt_lab"
+  ],
+  "editable": true,
+  "graphTooltip": 1,
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "browser",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "templating": {
+    "list": [
+      {
+        "name": "site",
+        "label": "Site",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "timescaledb"
+        },
+        "query": "SELECT DISTINCT site FROM sensor ORDER BY 1",
+        "definition": "SELECT DISTINCT site FROM sensor ORDER BY 1",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "signal",
+        "label": "Signal",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "timescaledb"
+        },
+        "query": "SELECT DISTINCT signal FROM sensor ORDER BY 1",
+        "definition": "SELECT DISTINCT signal FROM sensor ORDER BY 1",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "$signal",
+      "repeat": "signal",
+      "repeatDirection": "h",
+      "maxPerRow": 2,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "description": "Clean readings (flag = 0): raw below a 5 min interval, else avg of reading_5m / reading_1h. Lines break where readings are missing for more than 3 steps. Red points: spike-flagged readings. Out-of-range values are not drawn.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH src AS (\n  SELECT r.time, s.site, r.value, c.expected_interval AS step\n  FROM reading r\n  JOIN sensor s ON s.id = r.sensor_id\n  JOIN sensor_config c ON c.sensor_id = r.sensor_id AND c.period @> r.time\n  WHERE $__interval_ms < 300000 AND r.flag = 0 AND $__timeFilter(r.time)\n    AND s.site IN (${site:sqlstring}) AND s.signal IN (${signal:sqlstring})\n  UNION ALL\n  SELECT b.bucket, s.site, b.avg, interval '5 minutes'\n  FROM reading_5m b\n  JOIN sensor s ON s.id = b.sensor_id\n  WHERE $__interval_ms >= 300000 AND $__interval_ms < 3600000 AND b.avg IS NOT NULL AND $__timeFilter(b.bucket)\n    AND s.site IN (${site:sqlstring}) AND s.signal IN (${signal:sqlstring})\n  UNION ALL\n  SELECT b.bucket, s.site, b.avg, interval '1 hour'\n  FROM reading_1h b\n  JOIN sensor s ON s.id = b.sensor_id\n  WHERE $__interval_ms >= 3600000 AND b.avg IS NOT NULL AND $__timeFilter(b.bucket)\n    AND s.site IN (${site:sqlstring}) AND s.signal IN (${signal:sqlstring})\n), edges AS (\n  SELECT *, lead(time) OVER (PARTITION BY site ORDER BY time) AS next FROM src\n)\nSELECT time, site, value FROM edges\nUNION ALL\nSELECT time + step, site, NULL FROM edges WHERE next - time > 3 * step\nORDER BY 1"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT r.time, s.site || ' spike' AS metric, r.value\nFROM reading r\nJOIN sensor s ON s.id = r.sensor_id\nWHERE r.flag & 4 <> 0 AND r.flag & 1 = 0 AND $__timeFilter(r.time)\n  AND s.site IN (${site:sqlstring}) AND s.signal IN (${signal:sqlstring})\nORDER BY 1"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "site"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          },
+          "filter": {
+            "id": "byRefId",
+            "options": "A"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.site}",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "custom.drawStyle",
+                "value": "points"
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 8
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "${__field.name}"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Flagged readings",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "description": "Readings per bucket (reading_5m below a 1 h interval, else reading_1h) with each flag bit set. A reading with two bits counts in both.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT b.bucket AS time, sum(b.n_out_of_range) AS out_of_range, sum(b.n_spike) AS spike, sum(b.n_no_config) AS no_config\nFROM (\n  SELECT bucket, sensor_id, n_out_of_range, n_spike, n_no_config FROM reading_5m\n  WHERE $__interval_ms < 3600000 AND $__timeFilter(bucket)\n  UNION ALL\n  SELECT bucket, sensor_id, n_out_of_range, n_spike, n_no_config FROM reading_1h\n  WHERE $__interval_ms >= 3600000 AND $__timeFilter(bucket)\n) b\nJOIN sensor s ON s.id = b.sensor_id\nWHERE s.site IN (${site:sqlstring}) AND s.signal IN (${signal:sqlstring})\nGROUP BY 1\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "out_of_range"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "spike"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "no_config"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "status-history",
+      "title": "Completeness",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "description": "Readings received per bucket vs. expected from expected_interval, in %. Bucket: Grafana's interval (at most 100 per range), at least 5 min (reading_5m) or 1 h (reading_1h). Gaps show as red cells. The current, incomplete bucket is left out.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH width AS (\n  SELECT greatest($__interval_ms, 300000) * interval '1 millisecond' AS w\n)\nSELECT g.time, s.site || ' / ' || s.signal AS metric,\n       100 * g.n / (extract(epoch FROM (SELECT w FROM width)) / extract(epoch FROM c.expected_interval)) AS value\nFROM (\n  SELECT time_bucket_gapfill((SELECT w FROM width), bucket, $__timeFrom()::timestamptz, $__timeTo()::timestamptz) AS time,\n         sensor_id, coalesce(sum(n), 0) AS n\n  FROM reading_5m\n  WHERE $__interval_ms < 3600000 AND bucket >= $__timeFrom() AND bucket < $__timeTo()\n  GROUP BY 1, 2\n  UNION ALL\n  SELECT time_bucket_gapfill((SELECT w FROM width), bucket, $__timeFrom()::timestamptz, $__timeTo()::timestamptz),\n         sensor_id, coalesce(sum(n), 0)\n  FROM reading_1h\n  WHERE $__interval_ms >= 3600000 AND bucket >= $__timeFrom() AND bucket < $__timeTo()\n  GROUP BY 1, 2\n) g\nJOIN sensor s ON s.id = g.sensor_id\nJOIN sensor_config c ON c.sensor_id = g.sensor_id AND c.period @> g.time\nWHERE g.time <= now() - (SELECT w FROM width)\n  AND s.site IN (${site:sqlstring}) AND s.signal IN (${signal:sqlstring})\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 0,
+          "min": 0,
+          "max": 100,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              },
+              {
+                "color": "green",
+                "value": 95
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "rowHeight": 0.9,
+        "colWidth": 0.9,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "maxDataPoints": 100
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Latest reading per sensor",
+      "gridPos": {
+        "h": 9,
+        "w": 16,
+        "x": 0,
+        "y": 16
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "description": "Intervals late: time since the latest reading in units of expected_interval.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT s.site, s.signal, r.time, r.value, r.flag,\n       extract(epoch FROM now() - r.time) AS age,\n       extract(epoch FROM now() - r.time) / extract(epoch FROM c.expected_interval) AS intervals_late\nFROM sensor s\nLEFT JOIN LATERAL (\n  SELECT time, value, flag FROM reading WHERE sensor_id = s.id ORDER BY time DESC LIMIT 1\n) r ON true\nLEFT JOIN sensor_config c ON c.sensor_id = s.id AND c.period @> now()\nWHERE s.site IN (${site:sqlstring}) AND s.signal IN (${signal:sqlstring})\nORDER BY s.site, s.signal"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "minWidth": 90
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "intervals_late"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "intervals late"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 2
+                    },
+                    {
+                      "color": "red",
+                      "value": 5
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Dead letters, 24 h",
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 16,
+        "y": 16
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) FROM dead_letter WHERE received_at > now() - interval '24 hours'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Latest dead letters",
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 25
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT received_at, reason, topic, left(detail, 200) AS detail\nFROM dead_letter\nORDER BY received_at DESC\nLIMIT 10"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ]
+}

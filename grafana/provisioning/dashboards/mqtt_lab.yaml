@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: mqtt_lab
+    folder: mqtt_lab
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false # edit in the UI, export JSON, commit the file
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/provisioning/dashboards/json # via the provisioning bind mount
