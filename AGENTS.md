@@ -34,8 +34,8 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Mosquitto 2.1 | `docker-compose.yaml`, `mosquitto.conf` | running, anonymous, persistence on a volume |
 | TimescaleDB 2.32 (PG16) | `docker-compose.yaml` service `db` | running, data on a volume |
 | Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource provisioned, no dashboards |
-| Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | ChirpStack uplinks → `reading`; invalid uplinks skipped; no persistent session yet |
-| Schema | `db/migrations/` (dbmate) | `reading` hypertable, `sensor` + `sensor_config`; applied by `just up` |
+| Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | ChirpStack uplinks → `reading`; rejected uplinks go to `dead_letter` (`just replay-dead-letters`); no persistent session yet |
+| Schema | `db/migrations/` (dbmate) | `reading` hypertable, `sensor` + `sensor_config`, `dead_letter`; applied by `just up` |
 | Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage` |
 | ChirpStack v4 | — | missing |
 | Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; not yet linked to `reading` |
@@ -53,7 +53,7 @@ pyproject.toml / uv.lock   # Python 3.13, managed with uv
 src/main.py                # entry point: DB connection + MQTT loop
 src/mqtt_lab/db.py    # DB connection only
 db/migrations/             # schema: dbmate SQL migrations
-src/mqtt_lab/subscriber.py  # MQTT → reading table
+src/mqtt_lab/subscriber.py  # MQTT → reading table; rejects → dead_letter, replay
 src/mqtt_lab/models.py     # ChirpStack uplink models (message contract)
 src/mqtt_lab/mapping.py    # uplink -> reading rows
 src/mqtt_lab/sensors.py    # sensors.yaml models + sync
@@ -72,6 +72,7 @@ uv sync                       # Python deps
 just sync-sensors             # sensor metadata from sensors.yaml -> DB
 just ingest                   # ingest service (runs on the host)
 just watch 'lab/#'            # print broker traffic for a topic filter
+just dead-letters              # rejected uplinks (replay: just replay-dead-letters)
 uv run pre-commit install     # once: ruff format + pyright on every commit
 just check                    # run the hooks on all files
 ```
@@ -267,13 +268,13 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [x] Subscriber writes ChirpStack uplinks to `reading` with QoS 1 (`subscriber.py`)
 - [x] Subscribe in `on_connect` so subscriptions survive reconnects
 - [ ] Fixed client ID + persistent session
-- [~] Handle malformed payloads without crashing the loop (invalid uplinks skipped; DB errors still stop the ingest)
+- [~] Handle malformed payloads without crashing the loop (rejected uplinks dead-lettered; DB errors still stop the ingest)
 - [x] Replace `print` with `logging`
 - [ ] Ingest counters (received, inserted, duplicate, rejected)
 - [x] ChirpStack uplink parsing via `models` + `mapping`
 - [ ] Store uplink metadata (`deduplicationId`, `fCnt`, receive time) in an `uplink` table, with the idempotency / gap-detection work
 - [ ] Faster ingest (batched inserts) for large backfills
-- [ ] Dead-letter table for rejected uplinks, with replay (PR 5b)
+- [x] Dead-letter table for rejected uplinks, with replay (`just dead-letters`, `just replay-dead-letters`)
 - [ ] Single entry point: `pyproject.toml` `[project.scripts]` points at the stub
       `mqtt_lab:main`, while the real entry is `src/main.py`
 

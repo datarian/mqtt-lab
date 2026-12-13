@@ -81,8 +81,8 @@ flowchart TB
 
 The ingest subscribes (in `on_connect`, so it resubscribes after a reconnect) to every
 uplink, validates it against the message contract, and inserts one row per signal.
-Invalid uplinks (bad JSON, missing `site` tag or decoded `object`) are logged and
-skipped. Duplicates (QoS 1 redelivery, retransmissions) hit the primary key
+Uplinks it can't accept (bad JSON, missing `site` tag or decoded `object`) are logged
+and stored in the `dead_letter` table (see [Dead letters](#dead-letters)). Duplicates (QoS 1 redelivery, retransmissions) hit the primary key
 `(site, signal, time)` and are logged as `0 rows inserted`.
 
 ```mermaid
@@ -98,8 +98,8 @@ sequenceDiagram
     I->>I: UplinkEvent.model_validate_json → to_readings()
     alt valid
         I->>D: INSERT reading (one row per signal) ON CONFLICT DO NOTHING
-    else invalid
-        I->>I: log error, skip
+    else rejected
+        I->>D: INSERT dead_letter (topic, raw payload, reason, detail)
     end
     I-->>B: PUBACK
     Note over I,D: Duplicates with the same (site, signal, time)<br/>are dropped by the primary key
@@ -108,6 +108,46 @@ sequenceDiagram
 The broker queues up to 100,000 messages per subscriber (`max_queued_messages` in
 `mosquitto.conf`). With Mosquitto's default of 1000, a backfill outpaced the ingest and
 the broker silently dropped messages (`$SYS/broker/publish/messages/dropped`).
+
+### Dead letters
+
+Every uplink the ingest rejects is kept, not just logged: the `dead_letter` table stores
+the topic, the raw payload (bytes, so even invalid JSON fits), a reason and the error
+message. Once the cause is fixed, a replay runs the stored uplinks through the normal
+ingest path again.
+
+| reason | cause |
+|---|---|
+| `invalid_payload` | not JSON, or doesn't match the [message contract](#message-contract) |
+| `unmappable` | valid uplink without a decoded `object` or without a `site` tag |
+
+Database errors are not dead-lettered (the database is what failed); they still stop
+the ingest.
+
+```sh
+just dead-letters          # latest 20: id, received_at, reason, topic, detail
+just replay-dead-letters   # "replayed 12: 9 accepted (27 rows inserted), 3 still rejected"
+```
+
+```mermaid
+sequenceDiagram
+    participant A as mqtt-lab-admin replay-dead-letters
+    participant D as TimescaleDB
+    A->>D: SELECT id, payload FROM dead_letter ORDER BY id
+    loop each dead letter
+        A->>A: store_uplink() (same path as live uplinks)
+        alt accepted
+            A->>D: INSERT reading … ON CONFLICT DO NOTHING
+            A->>D: DELETE dead_letter
+        else still rejected
+            A->>D: UPDATE dead_letter SET reason, detail
+        end
+    end
+```
+
+Replay is safe to repeat and to run while the ingest is running: readings that already
+arrived are absorbed by the primary key. A Grafana panel and alert on new dead letters
+come with the dashboard work.
 
 ## Message contract
 
@@ -378,6 +418,8 @@ Run `just` to list all recipes:
 | `just backfill [days] [config]` | publish N days (default 14) of simulated history |
 | `just sync-sensors [file]` | write sensor metadata from `sensors.yaml` (or another file) to the DB |
 | `just ingest` | run the ingest service (MQTT → TimescaleDB) |
+| `just dead-letters` | list the latest rejected uplinks |
+| `just replay-dead-letters` | re-run rejected uplinks through the ingest; deletes the accepted ones |
 | `just watch [topic]` | print broker messages matching a topic filter (default `#`) |
 | `just psql` | psql shell on the database |
 | `just check` | run the pre-commit hooks on all files |
@@ -442,11 +484,11 @@ grafana/provisioning/       Grafana datasources, loaded at startup
 src/main.py                 ingest entry point
 src/mqtt_lab/db.py          DB connection
 db/migrations/              database schema (dbmate SQL migrations)
-src/mqtt_lab/subscriber.py  MQTT → reading table
+src/mqtt_lab/subscriber.py  MQTT → reading table; rejects → dead_letter, replay
 src/mqtt_lab/models.py      ChirpStack uplink models (message contract)
 src/mqtt_lab/mapping.py     uplink → reading rows
 src/mqtt_lab/sensors.py     sensors.yaml models + sync into sensor / sensor_config
-src/mqtt_lab/admin.py       mqtt-lab-admin CLI (sync-sensors)
+src/mqtt_lab/admin.py       mqtt-lab-admin CLI (sync-sensors, replay-dead-letters)
 src/mqtt_lab/sim/           sensor simulator (config, values, publisher, run loop, CLI)
 sim.yaml                    simulator config
 sensors.yaml                sensor metadata (units, thresholds, validity periods)
