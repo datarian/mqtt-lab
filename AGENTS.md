@@ -53,6 +53,9 @@ pyproject.toml / uv.lock   # Python 3.13, managed with uv
 src/main.py                # entry point: DB connection + MQTT loop
 src/mqtt_lab/db.py    # connection + schema bootstrap
 src/mqtt_lab/subscriber.py  # MQTT → reading table
+src/mqtt_lab/models.py     # ChirpStack uplink models (message contract)
+src/mqtt_lab/mapping.py    # uplink -> reading rows
+tests/                     # pytest
 ```
 
 ## Running locally
@@ -115,7 +118,10 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
 - The pre-commit hook runs `ruff format` and `pyright` (standard mode, `src/`). Code must
   pass both; don't bypass with `--no-verify`.
 - Libraries in use: `paho-mqtt` 2.x (always `CallbackAPIVersion.VERSION2`),
-  `psycopg` 3, `orjson`. Prefer these and the standard library over new dependencies.
+  `psycopg` 3, `orjson`, `pydantic` 2. Prefer these and the standard library over new
+  dependencies.
+- Message contracts are pydantic models in `mqtt_lab/models.py`, shared by simulator and
+  ingest. Tests: `just test` (pytest, no broker or DB needed).
 
 ### MQTT
 
@@ -280,5 +286,5 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [x] Dev dependency group (`ruff`, `pyright`, `pre-commit`)
 - [x] Pre-commit hook: `ruff format` + `pyright`
 - [x] `justfile` with recipes for the stack, ingest, watching traffic, psql, checks
-- [ ] Tests (at least for payload parsing, quality checks, idempotent insert)
+- [~] Tests: contract and mapping covered; quality checks and DB inserts not yet
 - [ ] Initial commit (repo has no commits yet)

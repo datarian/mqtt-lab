@@ -88,6 +88,68 @@ sequenceDiagram
     Note over I,D: Duplicates with the same (site, signal, time)<br/>are dropped by the primary key
 ```
 
+## Message contract
+
+Sensors publish ChirpStack v4 uplink events (JSON) on
+`application/<application_id>/device/<dev_eui>/event/up`, exactly as ChirpStack's MQTT
+integration would. The decoded payload (`object`) carries `measured_at` and a map of
+signal values. The ingest stores `measured_at`, not the receive `time`, so late
+deliveries land at the right point in time. The models live in
+`src/mqtt_lab/models.py` and are shared by simulator and ingest; `to_readings()` in
+`src/mqtt_lab/mapping.py` turns one uplink into one row per signal.
+
+```mermaid
+classDiagram
+    class UplinkEvent {
+        UUID deduplication_id
+        datetime time  "receive time"
+        str dev_addr
+        int f_cnt
+        int f_port
+        bytes data
+    }
+    class DeviceInfo {
+        str dev_eui
+        str device_name
+        str application_id
+        dict tags  "site=..."
+    }
+    class DecodedPayload {
+        datetime measured_at
+        dict values  "signal -> value"
+    }
+    class Reading {
+        str site
+        str signal
+        datetime time
+        float value
+    }
+    UplinkEvent *-- DeviceInfo : device_info
+    UplinkEvent *-- "0..1" DecodedPayload : object
+    UplinkEvent ..> Reading : to_readings() 1..n
+```
+
+Example:
+
+```json
+{
+  "deduplicationId": "5f3c2a1e-8b7d-4c6a-9e1f-2d3b4c5a6e7f",
+  "time": "2026-12-13T10:00:01Z",
+  "deviceInfo": {
+    "tenantId": "…", "tenantName": "mqtt-lab",
+    "applicationId": "b4e0f3a2-6c1d-4f2e-9a7b-3d5c8e1f0a42", "applicationName": "water-quality",
+    "deviceProfileId": "…", "deviceProfileName": "sim-probe",
+    "deviceName": "river-probe-1", "devEui": "0004a30b001a2b3c",
+    "tags": {"site": "limmat-zurich"}
+  },
+  "devAddr": "001a2b3c", "fCnt": 1234, "fPort": 1, "data": "eyJtZWFz…",
+  "object": {
+    "measured_at": "2026-12-13T10:00:00Z",
+    "values": {"temperature": 12.31, "conductivity": 352.0}
+  }
+}
+```
+
 ## Quick start
 
 Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/),
@@ -110,6 +172,7 @@ Run `just` to list all recipes:
 | `just watch [topic]` | print broker messages matching a topic filter (default `#`) |
 | `just psql` | psql shell on the database |
 | `just check` | run the pre-commit hooks on all files |
+| `just test [args]` | run the test suite (pytest; no broker or DB needed) |
 
 Publish a test reading:
 
@@ -152,6 +215,9 @@ grafana/provisioning/       Grafana datasources, loaded at startup
 src/main.py                 ingest entry point
 src/mqtt_lab/db.py          DB connection and schema bootstrap
 src/mqtt_lab/subscriber.py  MQTT → reading table
+src/mqtt_lab/models.py      ChirpStack uplink models (message contract)
+src/mqtt_lab/mapping.py     uplink → reading rows
+tests/                      pytest suite
 AGENTS.md                   conventions, design notes, task list
 .pre-commit-config.yaml     ruff format + pyright on every commit
 justfile                    shortcuts: `just` lists them
