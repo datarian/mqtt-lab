@@ -44,9 +44,10 @@ test *args:
 watch topic='#':
     docker compose exec mosquitto mosquitto_sub -v -t '{{topic}}'
 
-# Open psql on the TimescaleDB container
-psql:
-    docker compose exec db psql -U postgres
+# Open psql on the TimescaleDB container; extra args go to psql, e.g. `just psql -c "select 1"`
+[positional-arguments]
+psql *args:
+    docker compose exec db psql -U postgres "$@"
 
 # Run the pre-commit hooks (ruff format, pyright) on all files
 check:

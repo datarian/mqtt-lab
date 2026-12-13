@@ -34,7 +34,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Mosquitto 2.1 | `docker-compose.yaml`, `mosquitto.conf` | running, anonymous, persistence on a volume |
 | TimescaleDB 2.32 (PG16) | `docker-compose.yaml` service `db` | running, data on a volume |
 | Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource provisioned, no dashboards |
-| Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | minimal, see below |
+| Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | ChirpStack uplinks → `reading`; invalid uplinks skipped; no persistent session yet |
 | Schema | `db/migrations/` (dbmate) | single `reading` hypertable; applied by `just up` |
 | Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); no faults yet |
 | ChirpStack v4 | — | missing |
@@ -132,9 +132,12 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
   `application/<application_id>/device/<dev_eui>/event/up`, modelled in
   `mqtt_lab/models.py`. The simulator publishes them; real ChirpStack will later publish
   the same topic and format.
-- Transitional: the ingest still subscribes to the old `lab/+/+` scheme (payload
-  `{"t", "v"}`) until it is switched over (PR 4, after the migrations PR). `lab/...` is
-  then dropped.
+- The ingest subscribes to `application/+/device/+/event/up` with QoS 1, in `on_connect`.
+- Broker limit: `max_queued_messages 100000` in `mosquitto.conf`. With the default
+  (1000), a backfill (~5000 msg/s) outran the ingest (~230 msg/s, one insert per uplink)
+  and Mosquitto silently dropped 3873 of 5760 messages. PUBACKs to the publisher don't
+  reveal this; only `$SYS/broker/publish/messages/dropped` does. Backfills well beyond
+  100k messages need a faster (batching) ingest.
 
 ### Database
 
@@ -161,8 +164,6 @@ Exact duplicates are dropped.
 **Gaps to address:**
 - A re-sent message with the same key but a *different* value is silently discarded.
   Decide whether to keep first, keep last, or log the conflict.
-- `subscribe()` is called once after `connect()`, not in `on_connect`, so a reconnect
-  loses the subscription.
 - The client uses a clean session with a random client ID, so the broker queues nothing
   while the ingest is down. QoS 1 only covers outages with a fixed `client_id` plus a
   persistent session (MQTT 5 `clean_start=False` with a session expiry).
@@ -207,6 +208,7 @@ per message vs. scheduled SQL jobs; probably both, split as in the table).
 - Broker panels from Mosquitto `$SYS/broker/...` (published every `sys_interval`
   seconds): clients connected, messages received/sent, publish messages
   received/sent/dropped, stored/retained message counts, load averages, bytes.
+  `dropped` is the key panel: it is the only signal for queue overflow (see MQTT above).
 - Mosquitto `$SYS` does **not** expose PUBACK counts. "Acknowledged" has to come from
   the clients: the simulator counts publishes vs. PUBACKs (`on_publish` fires on PUBACK
   for QoS 1), and the ingest counts messages received vs. rows actually inserted
@@ -253,13 +255,15 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [~] Client-side publish/PUBACK counters (logged every minute, not yet exported for the dashboard)
 
 ### Ingest
-- [~] Subscriber writes `lab/+/+` to `reading` with QoS 1 (`subscriber.py`)
-- [ ] Subscribe in `on_connect` so subscriptions survive reconnects
+- [x] Subscriber writes ChirpStack uplinks to `reading` with QoS 1 (`subscriber.py`)
+- [x] Subscribe in `on_connect` so subscriptions survive reconnects
 - [ ] Fixed client ID + persistent session
-- [ ] Handle malformed payloads/topics without crashing the loop
-- [ ] Replace `print` with `logging`
+- [~] Handle malformed payloads without crashing the loop (invalid uplinks skipped; DB errors still stop the ingest)
+- [x] Replace `print` with `logging`
 - [ ] Ingest counters (received, inserted, duplicate, rejected)
-- [ ] ChirpStack uplink parsing (depends on open decisions 1–2)
+- [x] ChirpStack uplink parsing via `models` + `mapping`
+- [ ] Store uplink metadata (`deduplicationId`, `fCnt`, receive time) in an `uplink` table, with the idempotency / gap-detection work
+- [ ] Faster ingest (batched inserts) for large backfills
 - [ ] Single entry point: `pyproject.toml` `[project.scripts]` points at the stub
       `mqtt_lab:main`, while the real entry is `src/main.py`
 

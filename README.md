@@ -30,8 +30,8 @@ flowchart LR
 
     sim -- "application/…/event/up<br/>QoS 1" --> broker
     cs -. "same topic + format,<br/>replaces the simulator later" .-> broker
-    broker -- "lab/+/+ (until the ingest<br/>switches to ChirpStack topics)" --> ingest
-    ingest -- "INSERT … ON CONFLICT DO NOTHING" --> db
+    broker -- "application/+/device/+/event/up<br/>QoS 1" --> ingest
+    ingest -- "to_readings() →<br/>INSERT … ON CONFLICT DO NOTHING" --> db
     db --> grafana
     broker -. "$SYS topics" .-> sys
     sys -.-> grafana
@@ -75,21 +75,37 @@ flowchart TB
     grafana --- v3
 ```
 
-### Ingest today
+### Ingest
+
+The ingest subscribes (in `on_connect`, so it resubscribes after a reconnect) to every
+uplink, validates it against the message contract, and inserts one row per signal.
+Invalid uplinks (bad JSON, missing `site` tag or decoded `object`) are logged and
+skipped. Duplicates (QoS 1 redelivery, retransmissions) hit the primary key
+`(site, signal, time)` and are logged as `0 rows inserted`.
 
 ```mermaid
 sequenceDiagram
-    participant P as Publisher
+    participant P as Simulator
     participant B as Mosquitto
     participant I as Ingest (subscriber.py)
     participant D as TimescaleDB
 
-    P->>B: PUBLISH lab/site/signal {"t", "v"} (QoS 1)
+    P->>B: PUBLISH application/…/device/…/event/up (QoS 1)
+    B-->>P: PUBACK
     B->>I: PUBLISH (QoS 1)
-    I->>D: INSERT reading … ON CONFLICT DO NOTHING
+    I->>I: UplinkEvent.model_validate_json → to_readings()
+    alt valid
+        I->>D: INSERT reading (one row per signal) ON CONFLICT DO NOTHING
+    else invalid
+        I->>I: log error, skip
+    end
     I-->>B: PUBACK
     Note over I,D: Duplicates with the same (site, signal, time)<br/>are dropped by the primary key
 ```
+
+The broker queues up to 100,000 messages per subscriber (`max_queued_messages` in
+`mosquitto.conf`). With Mosquitto's default of 1000, a backfill outpaced the ingest and
+the broker silently dropped messages (`$SYS/broker/publish/messages/dropped`).
 
 ## Message contract
 
@@ -223,8 +239,9 @@ Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/
 ```sh
 just up          # Mosquitto :1883, TimescaleDB :5432, Grafana :3000, applies DB migrations
 uv sync
-just ingest      # start the ingest service
-just watch       # in another terminal: print all broker traffic
+just ingest      # terminal 1: MQTT -> TimescaleDB
+just sim         # terminal 2: live simulated sensors
+just backfill 1  # optional: one day of history (12,960 rows with the example sim.yaml)
 ```
 
 Run `just` to list all recipes:
@@ -243,11 +260,11 @@ Run `just` to list all recipes:
 | `just check` | run the pre-commit hooks on all files |
 | `just test [args]` | run the test suite (pytest; no broker or DB needed) |
 
-Publish a test reading:
+Check what arrived:
 
 ```sh
-docker compose exec mosquitto mosquitto_pub -q 1 -t lab/site1/temperature \
-  -m '{"t": "2026-12-13T10:00:00Z", "v": 21.5}'
+just watch 'application/#'    # raw uplinks on the broker
+just psql -c "select site, signal, count(*), max(time) from reading group by 1, 2"
 ```
 
 - Grafana: http://localhost:3000 (admin / admin). The TimescaleDB datasource is
