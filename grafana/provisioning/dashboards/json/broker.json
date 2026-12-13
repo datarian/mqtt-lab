@@ -1,0 +1,840 @@
+{
+  "uid": "broker",
+  "title": "Broker and clients",
+  "tags": [
+    "mqtt_lab"
+  ],
+  "editable": true,
+  "graphTooltip": 1,
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "browser",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "10s",
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Clients connected",
+      "description": "Latest $SYS value, whatever the time range.",
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT value FROM metric WHERE source = 'broker' AND name = 'clients/connected' ORDER BY time DESC LIMIT 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Broker uptime",
+      "description": "Latest $SYS value, whatever the time range.",
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 5,
+        "y": 0
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT value FROM metric WHERE source = 'broker' AND name = 'uptime' ORDER BY time DESC LIMIT 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdurations",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Stored messages",
+      "description": "Messages held by the broker (retained plus queued for persistent sessions). Latest $SYS value.",
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 10,
+        "y": 0
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT value FROM metric WHERE source = 'broker' AND name = 'store/messages/count' ORDER BY time DESC LIMIT 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Dropped messages",
+      "description": "Publishes Mosquitto dropped since it started (queue full). The only signal for queue overflow; PUBACKs don't show it.",
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 15,
+        "y": 0
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT value FROM metric WHERE source = 'broker' AND name = 'publish/messages/dropped' ORDER BY time DESC LIMIT 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Last $SYS sample",
+      "description": "Age of the newest broker metric. uptime changes every sys_interval (10 s), so more than 30 s means the broker or `just metrics` is down and the tiles are stale.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT extract(epoch FROM now() - max(time)) AS value FROM metric WHERE source = 'broker'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Broker message rates",
+      "description": "Mosquitto's own 1-minute load averages (per minute). publish/received above publish/sent: messages arrive that no subscriber takes.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeFrom()::timestamptz AS time, name, value\nFROM (\n  SELECT DISTINCT ON (name) regexp_replace(name, '^load/|/1min$', '', 'g') AS name, value\n  FROM metric\n  WHERE source = 'broker' AND time < $__timeFrom() AND name IN ('load/publish/received/1min', 'load/publish/sent/1min', 'load/messages/received/1min', 'load/messages/sent/1min')\n  ORDER BY name, time DESC\n) before\nUNION ALL\nSELECT time, regexp_replace(name, '^load/|/1min$', '', 'g'), value\nFROM metric\nWHERE source = 'broker' AND $__timeFilter(time) AND name IN ('load/publish/received/1min', 'load/publish/sent/1min', 'load/messages/received/1min', 'load/messages/sent/1min')\nUNION ALL\nSELECT least(now(), $__timeTo()::timestamptz), name, value\nFROM (\n  SELECT DISTINCT ON (name) regexp_replace(name, '^load/|/1min$', '', 'g') AS name, value\n  FROM metric\n  WHERE source = 'broker' AND time <= $__timeTo() AND name IN ('load/publish/received/1min', 'load/publish/sent/1min', 'load/messages/received/1min', 'load/messages/sent/1min')\n  ORDER BY name, time DESC\n) last\nORDER BY 1"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "filter": {
+            "id": "byRefId",
+            "options": "A"
+          },
+          "options": {
+            "fields": [
+              "name"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.name}",
+          "custom": {
+            "lineWidth": 1,
+            "showPoints": "never",
+            "axisLabel": "per minute",
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Bytes in / out",
+      "description": "Mosquitto's 1-minute load averages of bytes received and sent (per minute).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeFrom()::timestamptz AS time, name, value\nFROM (\n  SELECT DISTINCT ON (name) regexp_replace(name, '^load/|/1min$', '', 'g') AS name, value\n  FROM metric\n  WHERE source = 'broker' AND time < $__timeFrom() AND name IN ('load/bytes/received/1min', 'load/bytes/sent/1min')\n  ORDER BY name, time DESC\n) before\nUNION ALL\nSELECT time, regexp_replace(name, '^load/|/1min$', '', 'g'), value\nFROM metric\nWHERE source = 'broker' AND $__timeFilter(time) AND name IN ('load/bytes/received/1min', 'load/bytes/sent/1min')\nUNION ALL\nSELECT least(now(), $__timeTo()::timestamptz), name, value\nFROM (\n  SELECT DISTINCT ON (name) regexp_replace(name, '^load/|/1min$', '', 'g') AS name, value\n  FROM metric\n  WHERE source = 'broker' AND time <= $__timeTo() AND name IN ('load/bytes/received/1min', 'load/bytes/sent/1min')\n  ORDER BY name, time DESC\n) last\nORDER BY 1"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "filter": {
+            "id": "byRefId",
+            "options": "A"
+          },
+          "options": {
+            "fields": [
+              "name"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "displayName": "${__field.labels.name}",
+          "custom": {
+            "lineWidth": 1,
+            "showPoints": "never",
+            "axisLabel": "per minute",
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Dropped messages",
+      "description": "Line: publish/messages/dropped (cumulative since broker start). Bars: increase per $SYS sample (a broker restart counts as its new value).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 12
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeFrom()::timestamptz AS time, name, value\nFROM (\n  SELECT DISTINCT ON (name) regexp_replace(name, '^load/|/1min$', '', 'g') AS name, value\n  FROM metric\n  WHERE source = 'broker' AND time < $__timeFrom() AND name IN ('publish/messages/dropped')\n  ORDER BY name, time DESC\n) before\nUNION ALL\nSELECT time, regexp_replace(name, '^load/|/1min$', '', 'g'), value\nFROM metric\nWHERE source = 'broker' AND $__timeFilter(time) AND name IN ('publish/messages/dropped')\nUNION ALL\nSELECT least(now(), $__timeTo()::timestamptz), name, value\nFROM (\n  SELECT DISTINCT ON (name) regexp_replace(name, '^load/|/1min$', '', 'g') AS name, value\n  FROM metric\n  WHERE source = 'broker' AND time <= $__timeTo() AND name IN ('publish/messages/dropped')\n  ORDER BY name, time DESC\n) last\nORDER BY 1"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT m.time, CASE WHEN m.value < p.value THEN m.value ELSE m.value - p.value END AS dropped\nFROM metric m\nJOIN LATERAL (\n  SELECT time, value FROM metric\n  WHERE source = m.source AND name = m.name AND time < m.time\n  ORDER BY time DESC LIMIT 1\n) p ON true\nWHERE m.source = 'broker' AND m.name = 'publish/messages/dropped' AND $__timeFilter(m.time)\nORDER BY 1"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "filter": {
+            "id": "byRefId",
+            "options": "A"
+          },
+          "options": {
+            "fields": [
+              "name"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.name}",
+          "custom": {
+            "lineWidth": 1,
+            "showPoints": "never",
+            "axisLabel": "",
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 80
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "increase"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Stored / retained messages",
+      "description": "store/messages/count includes the retained messages.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 12
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeFrom()::timestamptz AS time, name, value\nFROM (\n  SELECT DISTINCT ON (name) regexp_replace(name, '^load/|/1min$', '', 'g') AS name, value\n  FROM metric\n  WHERE source = 'broker' AND time < $__timeFrom() AND name IN ('store/messages/count', 'retained messages/count')\n  ORDER BY name, time DESC\n) before\nUNION ALL\nSELECT time, regexp_replace(name, '^load/|/1min$', '', 'g'), value\nFROM metric\nWHERE source = 'broker' AND $__timeFilter(time) AND name IN ('store/messages/count', 'retained messages/count')\nUNION ALL\nSELECT least(now(), $__timeTo()::timestamptz), name, value\nFROM (\n  SELECT DISTINCT ON (name) regexp_replace(name, '^load/|/1min$', '', 'g') AS name, value\n  FROM metric\n  WHERE source = 'broker' AND time <= $__timeTo() AND name IN ('store/messages/count', 'retained messages/count')\n  ORDER BY name, time DESC\n) last\nORDER BY 1"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "filter": {
+            "id": "byRefId",
+            "options": "A"
+          },
+          "options": {
+            "fields": [
+              "name"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.name}",
+          "custom": {
+            "lineWidth": 1,
+            "showPoints": "never",
+            "axisLabel": "",
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Simulator (per minute)",
+      "description": "From the cumulative counters on lab/stats/sim (every 60 s). acked below published: PUBACKs missing. Line breaks when samples stop for more than 3 min.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 20
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT m.time, m.name,\n       CASE WHEN m.value < p.value THEN m.value ELSE m.value - p.value END\n         / extract(epoch FROM m.time - p.time) * 60 AS value\nFROM metric m\nJOIN LATERAL (\n  SELECT time, value FROM metric\n  WHERE source = m.source AND name = m.name AND time < m.time\n  ORDER BY time DESC LIMIT 1\n) p ON true\nWHERE m.source = 'sim' AND m.name IN ('published', 'acked') AND $__timeFilter(m.time)\n  AND m.time - p.time <= interval '3 minutes'\nORDER BY 1"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "filter": {
+            "id": "byRefId",
+            "options": "A"
+          },
+          "options": {
+            "fields": [
+              "name"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.name}",
+          "custom": {
+            "lineWidth": 1,
+            "showPoints": "never",
+            "axisLabel": "per minute",
+            "drawStyle": "line",
+            "insertNulls": 180000,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Ingest (per minute)",
+      "description": "From lab/stats/ingest (every 60 s): uplinks received, rows inserted, duplicate rows, rejected uplinks. Line breaks when samples stop for more than 3 min.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 20
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT m.time, m.name,\n       CASE WHEN m.value < p.value THEN m.value ELSE m.value - p.value END\n         / extract(epoch FROM m.time - p.time) * 60 AS value\nFROM metric m\nJOIN LATERAL (\n  SELECT time, value FROM metric\n  WHERE source = m.source AND name = m.name AND time < m.time\n  ORDER BY time DESC LIMIT 1\n) p ON true\nWHERE m.source = 'ingest' AND m.name IN ('uplinks', 'inserted', 'duplicate', 'rejected') AND $__timeFilter(m.time)\n  AND m.time - p.time <= interval '3 minutes'\nORDER BY 1"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "filter": {
+            "id": "byRefId",
+            "options": "A"
+          },
+          "options": {
+            "fields": [
+              "name"
+            ],
+            "keepFields": false,
+            "naming": {
+              "asLabels": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.name}",
+          "custom": {
+            "lineWidth": 1,
+            "showPoints": "never",
+            "axisLabel": "per minute",
+            "drawStyle": "line",
+            "insertNulls": 180000,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Client counters (latest run)",
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 28
+      },
+      "description": "Latest cumulative counters per source; a backfill publishes once, at its end.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "timescaledb"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT source, max(time) AS time,\n       max(value) FILTER (WHERE name = 'published') AS published,\n       max(value) FILTER (WHERE name = 'acked') AS acked,\n       max(value) FILTER (WHERE name = 'duplicates') AS duplicates,\n       max(value) FILTER (WHERE name = 'uplinks') AS uplinks,\n       max(value) FILTER (WHERE name = 'inserted') AS inserted,\n       max(value) FILTER (WHERE name = 'duplicate') AS duplicate,\n       max(value) FILTER (WHERE name = 'rejected') AS rejected\nFROM (\n  SELECT DISTINCT ON (source, name) source, name, value, time\n  FROM metric\n  WHERE source <> 'broker'\n  ORDER BY source, name, time DESC\n) latest\nGROUP BY source\nORDER BY source"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ]
+}
