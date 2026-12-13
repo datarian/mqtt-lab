@@ -20,7 +20,7 @@ Solid boxes exist today; dashed boxes are planned.
 
 ```mermaid
 flowchart LR
-    sim["Sensor simulator"]:::planned
+    sim["Sensor simulator<br/>just sim"]
     cs["ChirpStack v4"]:::planned
     broker[("Mosquitto<br/>MQTT broker")]
     ingest["Ingest service<br/>src/main.py"]
@@ -28,10 +28,9 @@ flowchart LR
     grafana["Grafana"]
     sys["Broker metrics<br/>($SYS)"]:::planned
 
-    sim -. "uplinks" .-> cs
-    cs -. "application/…/event/up" .-> broker
-    sim -. "lab/&lt;site&gt;/&lt;signal&gt;" .-> broker
-    broker -- "QoS 1" --> ingest
+    sim -- "application/…/event/up<br/>QoS 1" --> broker
+    cs -. "same topic + format,<br/>replaces the simulator later" .-> broker
+    broker -- "lab/+/+ (until the ingest<br/>switches to ChirpStack topics)" --> ingest
     ingest -- "INSERT … ON CONFLICT DO NOTHING" --> db
     db --> grafana
     broker -. "$SYS topics" .-> sys
@@ -150,6 +149,47 @@ Example:
 }
 ```
 
+## Simulator
+
+`just sim` starts simulated probes that publish the uplinks described above, configured
+in [`sim.yaml`](sim.yaml). **Edit the file while the simulator runs and the changes
+apply within a second**: devices can be added or removed, intervals and signal
+parameters changed. An invalid edit is logged and ignored (the previous config keeps
+running); a changed `broker` needs a restart.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `seed` | none | makes values reproducible; omit for different values each run |
+| `broker.host`, `broker.port` | `localhost`, `1883` | MQTT broker |
+| `application.id`, `application.name` | required | ChirpStack application (the id is part of the topic) |
+| `devices[].dev_eui` | required | 16 hex characters, unique |
+| `devices[].name`, `devices[].site` | required | device name; `site` becomes the `site` tag |
+| `devices[].interval` | required | reporting interval: `<int><s\|m\|h\|d>`, e.g. `60s` |
+| `devices[].signals.<name>.base` | required | mean value |
+| `devices[].signals.<name>.daily_amplitude` | `0` | amplitude of the daily cycle |
+| `devices[].signals.<name>.noise` | `0` | standard deviation of gaussian noise |
+| `devices[].signals.<name>.decimals` | `2` | rounding |
+
+Each value is `base + daily_amplitude · sin(daily cycle peaking at 15:00 UTC) + N(0, noise²)`,
+rounded to `decimals`. Readings are stamped with the device's scheduled time, so they
+fall on a regular grid (e.g. every 60 s). Unknown keys are rejected, so typos don't pass
+silently.
+
+```mermaid
+flowchart TD
+    start(["just sim"]) --> load["load + validate sim.yaml"]
+    load --> loop{"every ≤ 1 s"}
+    loop --> changed{"file changed?"}
+    changed -- "no" --> due
+    changed -- "yes" --> valid{"valid?"}
+    valid -- "no: log error,<br/>keep current config" --> due
+    valid -- "yes" --> apply["apply_config<br/>(keep counters, add/remove devices)"]
+    apply --> due["publish uplink for each due device<br/>(measured_at = scheduled time)"]
+    due --> loop
+```
+
+The simulator logs published vs. acknowledged (PUBACK) counts every minute and on exit.
+
 ## Quick start
 
 Requirements: Docker (Docker Desktop or Colima), [uv](https://docs.astral.sh/uv/),
@@ -168,6 +208,7 @@ Run `just` to list all recipes:
 |---|---|
 | `just up` / `just down` | start / stop the stack (data stays in the volumes) |
 | `just logs [service…]` | follow container logs |
+| `just sim [config]` | run the sensor simulator (default `sim.yaml`; edits apply live) |
 | `just ingest` | run the ingest service (MQTT → TimescaleDB) |
 | `just watch [topic]` | print broker messages matching a topic filter (default `#`) |
 | `just psql` | psql shell on the database |
@@ -217,6 +258,8 @@ src/mqtt_lab/db.py          DB connection and schema bootstrap
 src/mqtt_lab/subscriber.py  MQTT → reading table
 src/mqtt_lab/models.py      ChirpStack uplink models (message contract)
 src/mqtt_lab/mapping.py     uplink → reading rows
+src/mqtt_lab/sim/           sensor simulator (config, values, publisher, run loop, CLI)
+sim.yaml                    simulator config
 tests/                      pytest suite
 AGENTS.md                   conventions, design notes, task list
 .pre-commit-config.yaml     ruff format + pyright on every commit

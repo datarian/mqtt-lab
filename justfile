@@ -18,6 +18,10 @@ logs *services:
 ingest:
     uv run python src/main.py
 
+# Run the sensor simulator (edit the config while it runs: changes apply live)
+sim config='sim.yaml':
+    uv run mqtt-lab-sim run --config {{config}}
+
 # Run the test suite
 test *args:
     uv run pytest {{args}}

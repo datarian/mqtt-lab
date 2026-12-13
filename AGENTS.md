@@ -36,7 +36,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource provisioned, no dashboards |
 | Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | minimal, see below |
 | Schema | `src/mqtt_lab/db.py` | single `reading` hypertable, created at startup |
-| Sensor simulator | — | missing |
+| Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`); no faults yet |
 | ChirpStack v4 | — | missing |
 | Sensor metadata | — | missing |
 | Data-quality checks | — | missing (`flag` column exists, never set) |
@@ -55,6 +55,8 @@ src/mqtt_lab/db.py    # connection + schema bootstrap
 src/mqtt_lab/subscriber.py  # MQTT → reading table
 src/mqtt_lab/models.py     # ChirpStack uplink models (message contract)
 src/mqtt_lab/mapping.py    # uplink -> reading rows
+src/mqtt_lab/sim/          # simulator: config, values, publisher, runner, cli
+sim.yaml                   # simulator config (hot-reloaded)
 tests/                     # pytest
 ```
 
@@ -125,11 +127,13 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
 
 ### MQTT
 
-- Current topic scheme: `lab/<site>/<signal>`, payload `{"t": <ISO-8601 timestamp>, "v": <number>}`.
-  The ingest subscribes to `lab/+/+` with QoS 1.
-- Once ChirpStack is in place, uplinks arrive on ChirpStack's application integration
-  topic (`application/<application_id>/device/<dev_eui>/event/up`) as JSON. Whether
-  `lab/...` is kept is an open decision (see below).
+- Contract: ChirpStack v4 uplink events (JSON) on
+  `application/<application_id>/device/<dev_eui>/event/up`, modelled in
+  `mqtt_lab/models.py`. The simulator publishes them; real ChirpStack will later publish
+  the same topic and format.
+- Transitional: the ingest still subscribes to the old `lab/+/+` scheme (payload
+  `{"t", "v"}`) until it is switched over (PR 4, after the migrations PR). `lab/...` is
+  then dropped.
 
 ### Database
 
@@ -214,8 +218,8 @@ Ask the owner before implementing any of these:
    bridge → ChirpStack → application MQTT topic) or simulation at the application
    integration level only. Also whether ChirpStack shares the TimescaleDB container
    (separate database) or gets its own Postgres. ChirpStack v4 also needs Redis.
-2. **Topic and payload contract:** keep `lab/<site>/<signal>`, switch to ChirpStack's
-   uplink topic, or support both.
+2. ~~**Topic and payload contract**~~ (decided): ChirpStack v4 uplink format; the
+   simulator publishes it directly for now, real ChirpStack is added later.
 3. **Duplicate-with-different-value policy** (see Idempotency).
 4. **Data-quality execution:** ingest-time vs. scheduled SQL, and the flag encoding.
 5. **Broker metrics storage:** `$SYS` bridge into TimescaleDB vs. Prometheus.
@@ -234,9 +238,9 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [ ] Move connection settings (DB DSN, broker host) out of the code into environment variables
 
 ### Simulation
-- [ ] Sensor simulator: several sites and signals, configurable interval
+- [x] Sensor simulator: several sites and signals, configurable interval (YAML, hot reload)
 - [ ] Fault injection: duplicates, late/out-of-order messages, gaps, out-of-range values, spikes, flatlines, slow drift
-- [ ] Client-side publish/PUBACK counters for the monitoring dashboard
+- [~] Client-side publish/PUBACK counters (logged every minute, not yet exported for the dashboard)
 
 ### Ingest
 - [~] Subscriber writes `lab/+/+` to `reading` with QoS 1 (`subscriber.py`)
