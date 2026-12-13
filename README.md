@@ -331,7 +331,7 @@ just psql -c "select prev as gap_start, time as gap_end, time - prev as length
 Every measured series is a **sensor**: one `(site, signal)` pair, for example
 `limmat-zurich / temperature`. Its thresholds live in [`sensors.yaml`](sensors.yaml),
 and `just sync-sensors` writes them to the `sensor` and `sensor_config` tables. The
-data-quality checks (still to come) read them from there. `reading` points at its
+data-quality checks read them from there (see [Data quality](#data-quality)). `reading` points at its
 sensor (`sensor_id`); the ingest looks the id up from `(site, signal)`.
 
 Thresholds change over time (a probe is recalibrated, a range is tightened), so each
@@ -403,6 +403,33 @@ erDiagram
         interval flatline_window
         float flatline_tolerance
     }
+```
+
+## Data quality
+
+Each reading has a `flag` bitmask; `value` is never changed. A reading with
+`flag = 0` passed every check that applies to it.
+
+| bit | value | name | set when |
+|---|---|---|---|
+| 0 | 1 | `out_of_range` | `value` is below `valid_min` or above `valid_max` of the config period covering the reading's time |
+| 1 | 2 | `no_config` | no config period of the sensor covers the reading's time (e.g. a retired sensor still sending) |
+
+A period that leaves `valid_min`/`valid_max` empty switches the range check off for
+that sensor: no bit. Spike, flatline and gap checks will take the next bits.
+
+The bits are computed in the database by one function, `config_flags(sensor_id, time,
+value)`, which the ingest's insert calls for every reading (so replays get flags too).
+A duplicate keeps the flag of its first arrival.
+
+```sh
+# share of flagged readings per sensor
+just psql -c "select s.site, s.signal, count(*) filter (where r.flag & 1 <> 0) as out_of_range,
+  count(*) filter (where r.flag & 2 <> 0) as no_config, count(*) as total
+  from reading r join sensor s on s.id = r.sensor_id group by 1, 2 order by 1, 2"
+
+# what would a value get? (handy when tuning sensors.yaml)
+just psql -c "select config_flags(1, now(), 85)"
 ```
 
 ## Quick start

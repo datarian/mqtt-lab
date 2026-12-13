@@ -39,7 +39,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage` |
 | ChirpStack v4 | — | missing |
 | Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; `reading.sensor_id` references `sensor` |
-| Data-quality checks | — | missing (`flag` column exists, never set) |
+| Data-quality checks | `config_flags()` (migration), `subscriber.py` | out-of-range and no-config bits set on insert; spike, flatline, gap, drift missing |
 | Rollups / retention | — | missing |
 | Broker metrics | — | missing |
 
@@ -151,6 +151,8 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
   Primary key `(sensor_id, time)`; `sensor_id` references `sensor`.
 - Treat raw readings as **immutable**: quality flags and corrections go in their own
   columns or tables, never overwrite `value`. *(Proposed; confirm with the owner.)*
+- Config-based quality bits come from `config_flags()` only (ingest insert, and later the
+  sensor sync's recheck).
 - Schema changes only through new dbmate migration files in `db/migrations/`
   (`just new-migration <name>`, then `just migrate`). Never edit a migration once it is
   applied or committed; never create schema from application code.
@@ -197,8 +199,11 @@ Threshold semantics (in `sensor_config`, from `sensors.yaml`): `max_rate` is
 time; flatline is max − min over `flatline_window` ≤ `flatline_tolerance`. Checks use
 the config period that covers the reading's measured time (`period @> time`).
 
-Open: a bitmask encoding for `flag`, and where checks run (in the subscriber
-per message vs. scheduled SQL jobs; probably both, split as in the table).
+Flag encoding (decided): bitmask in `reading.flag`, 1 = `out_of_range`, 2 = `no_config`;
+new checks take the next free bit. Per-message checks that only need `sensor_config`
+run in the ingest insert via the SQL function `config_flags()` (single definition;
+changing it needs a migration). Where windowed checks (spike, flatline, gap) run is
+still open.
 
 ### Rollups, retention, late data
 
@@ -241,7 +246,7 @@ Ask the owner before implementing any of these:
 2. ~~**Topic and payload contract**~~ (decided): ChirpStack v4 uplink format; the
    simulator publishes it directly for now, real ChirpStack is added later.
 3. **Duplicate-with-different-value policy** (see Idempotency).
-4. **Data-quality execution:** ingest-time vs. scheduled SQL, and the flag encoding.
+4. **Data-quality execution:** ~~flag encoding~~ (decided: bitmask, see Data quality); per-message checks run in the insert (`config_flags()`); windowed checks: ingest-time vs. scheduled SQL still open.
 5. **Broker metrics storage:** `$SYS` bridge into TimescaleDB vs. Prometheus.
 6. ~~**Schema management**~~ (decided): dbmate, plain SQL migrations in `db/migrations/`,
    run by a one-shot Compose service.
@@ -290,8 +295,9 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [x] Link `reading` to sensor metadata (`reading.sensor_id` → `sensor`)
 
 ### Data quality
-- [ ] Flag bitmask definition (open decision 4)
-- [ ] Out-of-range check
+- [x] Flag bitmask definition (1 out_of_range, 2 no_config)
+- [x] Out-of-range check (`config_flags()` in the ingest insert; recheck on sensor changes in PR 6b)
+- [ ] Recheck flags when sensor periods change; append-only periods (PR 6b)
 - [ ] Spike check
 - [ ] Flatline check
 - [ ] Gap detection (view or job based on expected interval)
