@@ -371,11 +371,38 @@ holds when the interval changes and after gaps; at short intervals it amplifies 
 (two readings 30 s apart that differ by 0.2 are a rate of 0.4/min), so pick it with
 the reporting interval in mind.
 
-`just sync-sensors` makes the database match the file in one transaction: each listed
-sensor is created if new and its periods are replaced by the file's. Running it twice
-changes nothing. A sensor that is in the database but no longer in the file is left
-unchanged and reported as a warning: removing a line from the YAML never erases
-history. Retire a sensor with `retired_at` instead.
+**Stored periods are append-only.** `just sync-sensors` compares the file with the
+database, in one transaction, and only ever:
+
+- creates sensors that are new,
+- appends periods the database doesn't have yet,
+- closes the stored open period (when a new entry follows it, or `retired_at` is added).
+
+Any other difference (an edited threshold, a moved `valid_from`, a removed entry,
+an un-retired sensor) is refused with an error naming the sensor and period, and
+nothing is written. History in the database can't be rewritten from the file: to fix
+a stored period, correct it by SQL (and recheck flags, see below), then make the file
+match.
+
+New periods may start in the past (a recalibration recorded a day late). The readings
+such a period takes over are **rechecked** in the same transaction: their
+`out_of_range`/`no_config` bits are recomputed with `config_flags()`; other bits stay.
+Retiring a sensor in the past turns its later readings into `no_config`.
+
+```
+$ just sync-sensors
+7 sensors (0 new), 1 config periods appended, 41 flags changed by recheck; not in file: none
+```
+
+Running it twice changes nothing. A sensor that is in the database but no longer in
+the file is left unchanged and reported as a warning.
+
+Recheck by hand (after fixing a period by SQL):
+
+```sh
+just psql -c "update reading set flag = (flag & ~3) | config_flags(sensor_id, time, value)
+  where flag <> ((flag & ~3) | config_flags(sensor_id, time, value))"
+```
 
 ```mermaid
 erDiagram
@@ -421,6 +448,11 @@ that sensor: no bit. Spike, flatline and gap checks will take the next bits.
 The bits are computed in the database by one function, `config_flags(sensor_id, time,
 value)`, which the ingest's insert calls for every reading (so replays get flags too).
 A duplicate keeps the flag of its first arrival.
+
+When sensor metadata gains a period that starts in the past, `just sync-sensors`
+rechecks the affected readings (see [Sensor metadata](#sensor-metadata)). Rollups
+built later (continuous aggregates) won't see such changes on their own for older
+time ranges; they will need a refresh of the rechecked range.
 
 ```sh
 # share of flagged readings per sensor

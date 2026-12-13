@@ -153,6 +153,8 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
   columns or tables, never overwrite `value`. *(Proposed; confirm with the owner.)*
 - Config-based quality bits come from `config_flags()` only (ingest insert, and later the
   sensor sync's recheck).
+- `sensor_config` periods are append-only: the sync appends and closes the open period,
+  refuses other changes, and rechecks flags from the new period's start.
 - Schema changes only through new dbmate migration files in `db/migrations/`
   (`just new-migration <name>`, then `just migrate`). Never edit a migration once it is
   applied or committed; never create schema from application code.
@@ -212,6 +214,11 @@ still open.
 - Refresh policy windows (`start_offset`) set how late data can arrive and still be
   folded into rollups automatically. Anything later needs a manual
   `refresh_continuous_aggregate`. The simulator should produce late messages to show this.
+- Flags change after insert too: a sensor-sync recheck (backdated period or
+  retirement) rewrites flags of old readings. Continuous aggregates record those
+  changes but refresh them only inside their policy window. When the aggregates are
+  built, the sync must call `refresh_continuous_aggregate` from `recheck_from`
+  onwards (it knows that time per sensor), in addition to the late-data refresh.
 - Retention: drop raw chunks after a short period, keep rollups longer. The raw
   retention period must be longer than the aggregates' refresh window, or late data
   can be dropped before it is aggregated.
@@ -297,7 +304,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 ### Data quality
 - [x] Flag bitmask definition (1 out_of_range, 2 no_config)
 - [x] Out-of-range check (`config_flags()` in the ingest insert; recheck on sensor changes in PR 6b)
-- [ ] Recheck flags when sensor periods change; append-only periods (PR 6b)
+- [x] Recheck flags when sensor periods change; append-only periods
 - [ ] Spike check
 - [ ] Flatline check
 - [ ] Gap detection (view or job based on expected interval)
@@ -306,6 +313,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 ### TimescaleDB lifecycle
 - [x] `reading` hypertable on `time`
 - [ ] Continuous aggregates (e.g. 5 min, 1 h, 1 day)
+- [ ] Refresh aggregates from `recheck_from` after a sensor-sync recheck (old flags change outside the policy window)
 - [ ] Refresh policies sized for expected lateness, plus a documented manual refresh for very late data
 - [ ] Retention policy on raw data (longer than the refresh window), longer retention on aggregates
 - [ ] Optional: compression on old raw chunks
