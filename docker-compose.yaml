@@ -1,15 +1,27 @@
 name: mqtt_lab
 services:
   mosquitto:
-    image: eclipse-mosquitto:2
+    # No 2.1.x tag is published; pinned by digest (= mosquitto 2.1.4).
+    image: eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
     ports: ["1883:1883"]
     volumes:
       - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
   db:
-    image: timescale/timescaledb:latest-pg16
+    image: timescale/timescaledb:2.32.3-pg16
     environment:
       POSTGRES_PASSWORD: lab
     ports: ["5432:5432"]
+    volumes:
+      - db_data:/var/lib/postgresql/data
   grafana:
-    image: grafana/grafana-oss
+    image: grafana/grafana-oss:13.0.2
     ports: ["3000:3000"]
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+
+volumes:
+  mosquitto_data:
+  db_data:
+  grafana_data:

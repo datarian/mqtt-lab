@@ -1,0 +1,16 @@
+apiVersion: 1
+
+datasources:
+  - name: TimescaleDB
+    uid: timescaledb
+    type: grafana-postgresql-datasource
+    url: db:5432 # Compose service name: Grafana runs inside the Docker network
+    user: postgres
+    isDefault: true
+    jsonData:
+      database: postgres
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: true
+    secureJsonData:
+      password: lab

@@ -31,9 +31,9 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 
 | Component | Where | Status |
 |---|---|---|
-| Mosquitto 2 | `docker-compose.yaml`, `mosquitto.conf` | running, anonymous, no persistence |
-| TimescaleDB (PG16) | `docker-compose.yaml` service `db` | running, no volume |
-| Grafana OSS | `docker-compose.yaml` | running, datasource created by hand in the UI, nothing provisioned |
+| Mosquitto 2.1 | `docker-compose.yaml`, `mosquitto.conf` | running, anonymous, persistence on a volume |
+| TimescaleDB 2.32 (PG16) | `docker-compose.yaml` service `db` | running, data on a volume |
+| Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource provisioned, no dashboards |
 | Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | minimal, see below |
 | Schema | `src/mqtt_lab/db.py` | single `reading` hypertable, created at startup |
 | Sensor simulator | — | missing |
@@ -47,7 +47,8 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 
 ```
 docker-compose.yaml        # mosquitto, db (timescaledb), grafana
-mosquitto.conf             # listener 1883, allow_anonymous true (lab only)
+mosquitto.conf             # listener 1883, anonymous (lab only), persistence
+grafana/provisioning/      # datasources (and later dashboards) loaded at Grafana start
 pyproject.toml / uv.lock   # Python 3.13, managed with uv
 src/main.py                # entry point: DB connection + MQTT loop
 src/mqtt_lab/db.py    # connection + schema bootstrap
@@ -141,8 +142,8 @@ Exact duplicates are dropped.
 - The client uses a clean session with a random client ID, so the broker queues nothing
   while the ingest is down. QoS 1 only covers outages with a fixed `client_id` plus a
   persistent session (MQTT 5 `clean_start=False` with a session expiry).
-- Mosquitto has no `persistence true` and no volume, so queued messages are lost when
-  the broker restarts.
+- Mosquitto persists queued messages of persistent sessions on the `mosquitto_data`
+  volume, so they survive broker restarts (verified manually).
 - With ChirpStack, `deduplicationId` and the device frame counter (`fCnt`) are the
   natural dedup keys for uplinks.
 - The simulator should deliberately produce duplicates (re-publish, DUP flag) so
@@ -188,8 +189,9 @@ per message vs. scheduled SQL jobs; probably both, split as in the table).
   (inserted vs. dropped as duplicates).
 - Open: how broker metrics are stored. Either a small `$SYS` → TimescaleDB bridge
   (no new stack) or Prometheus + a Mosquitto exporter (more standard, more containers).
-- Grafana datasources and dashboards should be provisioned from files in the repo, not
-  created by hand.
+- Grafana datasources and dashboards are provisioned from `grafana/provisioning/`, never
+  created by hand. The datasource has the fixed uid `timescaledb`; reference it by uid
+  in dashboard JSON.
 
 ## Open decisions
 
@@ -212,9 +214,9 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 
 ### Infrastructure
 - [x] Mosquitto, TimescaleDB, Grafana in Docker Compose
-- [ ] Named volumes for TimescaleDB and Grafana data (currently lost on container recreate)
-- [ ] Mosquitto persistence (`persistence true` + volume) so queued QoS 1 messages survive restarts
-- [ ] Pin image tags (`grafana/grafana-oss` is unpinned, `timescaledb:latest-pg16` floats)
+- [x] Named volumes for TimescaleDB, Grafana and Mosquitto data
+- [x] Mosquitto persistence so queued QoS 1 messages survive restarts
+- [x] Pin images (Mosquitto by digest, since no `2.1.x` tag is published)
 - [ ] ChirpStack v4 + gateway bridge + Redis in Compose (depends on open decision 1)
 - [ ] Move connection settings (DB DSN, broker host) out of the code into environment variables
 
@@ -260,8 +262,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [ ] Optional: compression on old raw chunks
 
 ### Grafana
-- [~] Postgres datasource (created by hand, not in the repo)
-- [ ] Provision datasources from files in the repo
+- [x] TimescaleDB datasource provisioned from `grafana/provisioning/datasources/`
 - [ ] Broker metrics pipeline (open decision 5)
 - [ ] Dashboard: sensor readings (raw + rollups, flags highlighted, gaps visible)
 - [ ] Dashboard: broker status (clients, msg rates, dropped, stored, published vs. acknowledged)

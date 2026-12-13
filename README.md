@@ -40,6 +40,38 @@ flowchart LR
     classDef planned stroke-dasharray: 5 5,color:#888
 ```
 
+### Containers and state
+
+All services run in Docker Compose (project `mqtt_lab`, network `mqtt_lab_default`).
+State lives in named volumes, so it survives `docker compose down` / `up`
+(but not `docker compose down -v`).
+
+```mermaid
+flowchart TB
+    subgraph host["Host (macOS)"]
+        ingest["Ingest service<br/>uv run python src/main.py"]
+        conf["mosquitto.conf"]
+        prov["grafana/provisioning/"]
+    end
+    subgraph compose["Docker Compose: mqtt_lab"]
+        broker["mosquitto<br/>:1883"]
+        db["db (TimescaleDB)<br/>:5432"]
+        grafana["grafana<br/>:3000"]
+    end
+    v1[("mosquitto_data")]
+    v2[("db_data")]
+    v3[("grafana_data")]
+
+    ingest -- "localhost:1883" --> broker
+    ingest -- "localhost:5432" --> db
+    grafana -- "db:5432" --> db
+    conf -. "bind mount" .-> broker
+    prov -. "bind mount" .-> grafana
+    broker --- v1
+    db --- v2
+    grafana --- v3
+```
+
 ### Ingest today
 
 ```mermaid
@@ -73,7 +105,8 @@ docker compose exec mosquitto mosquitto_pub -q 1 -t lab/site1/temperature \
   -m '{"t": "2026-12-13T10:00:00Z", "v": 21.5}'
 ```
 
-- Grafana: http://localhost:3000 (admin / admin)
+- Grafana: http://localhost:3000 (admin / admin). The TimescaleDB datasource is
+  provisioned automatically.
 - Postgres: `postgres` / `lab`, database `postgres`
 
 ### Troubleshooting
@@ -84,12 +117,14 @@ docker compose exec mosquitto mosquitto_pub -q 1 -t lab/site1/temperature \
   local Postgres (e.g. Homebrew) is holding `localhost:5432`. Check with
   `lsof -nP -iTCP:5432 -sTCP:LISTEN` and stop it (`brew services stop postgresql@NN`).
 - Host code connects to `localhost`; containers (Grafana) connect to `db` / `mosquitto`.
+- Start from scratch (wipes all data): `docker compose down -v && docker compose up -d`.
 
 ## Repository layout
 
 ```
-docker-compose.yaml         Mosquitto, TimescaleDB, Grafana
-mosquitto.conf              broker config (anonymous, lab only)
+docker-compose.yaml         Mosquitto, TimescaleDB, Grafana (pinned images, named volumes)
+mosquitto.conf              broker config (anonymous, lab only, persistence)
+grafana/provisioning/       Grafana datasources, loaded at startup
 src/main.py                 ingest entry point
 src/mqtt_lab/db.py          DB connection and schema bootstrap
 src/mqtt_lab/subscriber.py  MQTT → reading table
