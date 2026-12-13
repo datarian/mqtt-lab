@@ -588,8 +588,10 @@ client counters in the `metric` hypertable, one row per value received:
 | `name` | e.g. `publish/messages/dropped`, `clients/connected`, `acked` |
 | `value` | the number |
 
-- **Broker:** Mosquitto publishes about 70 `$SYS/broker/...` topics every 10 s
-  (`sys_interval` in `mosquitto.conf`). The bridge stores every numeric one under its
+- **Broker:** Mosquitto checks about 70 `$SYS/broker/...` topics every 10 s
+  (`sys_interval` in `mosquitto.conf`) and publishes those whose value changed; a new
+  subscriber gets all of them (retained). So `uptime` and the load averages arrive every
+  10 s, `publish/messages/dropped` only when it changes. The bridge stores every numeric one under its
   topic minus the `$SYS/broker/` prefix (`19010 seconds` becomes 19010; the version
   string is skipped). Counters such as `publish/messages/dropped` are cumulative since
   the broker started; the `load/.../1min` values are Mosquitto's own moving averages per
@@ -609,7 +611,7 @@ client counters in the `metric` hypertable, one row per value received:
   dead-lettered are not in `inserted`.
 
 The bridge is independent of the ingest, so broker metrics keep coming while the ingest
-is down. It writes roughly half a million rows a day; retention comes with the
+is down. It writes up to roughly half a million rows a day; retention comes with the
 retention task.
 
 ```sh
@@ -656,6 +658,30 @@ http://localhost:3000/d/sensor-readings, default range 24 h, refresh 30 s, filte
 - **Spikes** come from a second query (refId B, named `<site> spike`); the *Partition by
   values* transformation that splits readings into one series per site applies to query
   A only, because it keeps just one query's data.
+
+### Broker and clients
+
+http://localhost:3000/d/broker, default range 1 h, refresh 10 s. Needs `just metrics`
+running.
+
+| Panel | Shows |
+|---|---|
+| tiles | clients connected, broker uptime, stored messages, dropped messages (total), age of the last `$SYS` sample (red from 30 s: tiles are stale) |
+| Broker message rates | Mosquitto's 1-minute load averages of publish and all messages received / sent |
+| Bytes in / out | 1-minute load averages of bytes received / sent |
+| Dropped messages | cumulative counter and increase per sample |
+| Stored / retained messages | `store/messages/count`, `retained messages/count` |
+| Simulator, Ingest (per minute) | rates from the client counters: published vs. acked; uplinks, inserted, duplicate, rejected |
+| Client counters (latest run) | latest cumulative counters per source, incl. the last backfill |
+
+- **Sparse broker values:** tiles show the latest value whatever the time range; series
+  start with the last value before the range, repeat the latest value at the range end
+  (or now) and are drawn as steps.
+- **Restarts:** a counter that goes down was reset by a restart; its increase is then
+  the new value. Client rates skip samples more than 3 min apart (client was down).
+- **Reading it:** `publish/received` above `publish/sent` means messages arrive that no
+  subscriber takes (e.g. the ingest is stopped). `acked` below `published` means missing
+  PUBACKs. Dropped above 0 means a queue overflowed (see `max_queued_messages`).
 
 ## Quick start
 

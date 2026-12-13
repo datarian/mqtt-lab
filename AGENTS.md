@@ -33,7 +33,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 |---|---|---|
 | Mosquitto 2.1 | `docker-compose.yaml`, `mosquitto.conf` | running, anonymous, persistence on a volume |
 | TimescaleDB 2.32 (PG16) | `docker-compose.yaml` service `db` | running, data on a volume |
-| Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource and dashboard "Sensor readings" provisioned; broker dashboard missing |
+| Grafana OSS 13 | `docker-compose.yaml`, `grafana/provisioning/` | running, TimescaleDB datasource and dashboards "Sensor readings" and "Broker and clients" provisioned |
 | Ingest subscriber | `src/mqtt_lab/subscriber.py`, `src/main.py` | ChirpStack uplinks → `reading`; rejected uplinks go to `dead_letter` (`just replay-dead-letters`); no persistent session yet; counters published on `lab/stats/ingest` |
 | Schema | `db/migrations/` (dbmate) | `reading` hypertable, `sensor` + `sensor_config`, `dead_letter`; applied by `just up` |
 | Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage`, `out_of_range`, `spike`; counters on `lab/stats/sim` / `lab/stats/backfill` |
@@ -41,7 +41,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; `reading.sensor_id` references `sensor` |
 | Data-quality checks | `config_flags()`, `spike_check()` + `spike_job` (migrations), `subscriber.py` | out-of-range and no-config bits set on insert; spike bit by a TimescaleDB job (every minute, 6 h window); flatline, gap, drift missing |
 | Rollups / retention | `reading_5m`, `reading_1h` (migrations), `just refresh-rollups` | continuous aggregates (clean-only avg/min/max, flag counts), real-time, 1-day refresh policies; retention missing |
-| Broker metrics | `src/mqtt_lab/metrics.py`, `just metrics`, `metric` table | numeric `$SYS/broker/#` values and `lab/stats/+` client counters stored; sim, backfill and ingest publish their counters; no dashboard yet |
+| Broker metrics | `src/mqtt_lab/metrics.py`, `just metrics`, `metric` table | numeric `$SYS/broker/#` values and `lab/stats/+` client counters stored; sim, backfill and ingest publish their counters; dashboard "Broker and clients" |
 
 ## Repository layout
 
@@ -250,6 +250,11 @@ older late data, including every backfill, is rechecked by hand
   seconds): clients connected, messages received/sent, publish messages
   received/sent/dropped, stored/retained message counts, load averages, bytes.
   `dropped` is the key panel: it is the only signal for queue overflow (see MQTT above).
+- Mosquitto publishes a `$SYS` topic only when its value changed (all of them, retained,
+  on subscribe), so broker rows in `metric` are sparse: panels take the latest value
+  regardless of the time range, carry the last sample into the range and up to its end,
+  and draw steps.
+  Counter increases come from the previous sample; a decrease is a restart.
 - Mosquitto `$SYS` does **not** expose PUBACK counts. "Acknowledged" has to come from
   the clients: the simulator counts publishes vs. PUBACKs (`on_publish` fires on PUBACK
   for QoS 1), and the ingest counts messages received vs. rows actually inserted
@@ -346,7 +351,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [x] TimescaleDB datasource provisioned from `grafana/provisioning/datasources/`
 - [x] Broker metrics pipeline (`$SYS` bridge, `metric` table, `just metrics`)
 - [x] Dashboard: sensor readings (raw + rollups, flags highlighted, gaps visible)
-- [ ] Dashboard: broker status (clients, msg rates, dropped, stored, published vs. acknowledged)
+- [x] Dashboard: broker status (clients, msg rates, dropped, stored, published vs. acknowledged)
 - [x] Provision dashboards as JSON in the repo
 - [~] Dead-letter panel and alert (panel on "Sensor readings"; alert missing)
 
