@@ -181,7 +181,7 @@ def test_changes_to_stored_periods_are_refused(stored, wanted):
 
 
 class FakeCursor:
-    """Records statements; emulates upsert, period listing, sensor listing, recheck."""
+    """Records statements; emulates upsert, period listing, sensor listing, rechecks."""
 
     def __init__(self, conn: "FakeConn") -> None:
         self.conn = conn
@@ -207,6 +207,8 @@ class FakeCursor:
             self.result = sorted(self.conn.sensors)
         elif query.startswith("UPDATE reading"):
             self.rowcount = self.conn.recheck_rowcount
+        elif query.startswith("SELECT spike_check"):
+            self.result = [(self.conn.spike_count,)]
 
     def executemany(self, query: str, params_seq: list[tuple]) -> None:
         for params in params_seq:
@@ -225,10 +227,12 @@ class FakeConn:
         sensors: tuple | list = (),
         periods: dict[int, list[PeriodRow]] | None = None,
         recheck_rowcount: int = 0,
+        spike_count: int = 0,
     ) -> None:
         self.sensors = {key: i for i, key in enumerate(sensors, start=1)}
         self.periods = periods or {}
         self.recheck_rowcount = recheck_rowcount
+        self.spike_count = spike_count
         self.statements: list[tuple[str, tuple | dict]] = []
         self.in_transaction = False
 
@@ -245,13 +249,14 @@ class FakeConn:
 
 
 def _kinds(conn: FakeConn) -> list[str]:
-    """Statement kinds in order, e.g. ['upsert', 'periods', 'insert', 'recheck', 'list']."""
+    """Statement kinds in order, e.g. ['upsert', 'periods', 'insert', 'recheck', 'spike', 'list']."""
     kinds = {
         "INSERT INTO sensor (": "upsert",
         "SELECT lower(period)": "periods",
         "UPDATE sensor_config": "close",
         "INSERT INTO sensor_config": "insert",
         "UPDATE reading": "recheck",
+        "SELECT spike_check": "spike",
         "SELECT site, signal": "list",
     }
     return [
@@ -265,14 +270,22 @@ def _file(*sensors: dict) -> SensorsFile:
 
 
 def test_first_sync_appends_periods_and_rechecks_all_readings():
-    conn = FakeConn(recheck_rowcount=5)
+    conn = FakeConn(recheck_rowcount=5, spike_count=2)
     sensors = _file(
         _sensor(_config(valid_max=40), _config(valid_from=T1, valid_max=35))
     )
 
     result = sync_sensors(conn, sensors)  # FakeCursor asserts the transaction
 
-    assert _kinds(conn) == ["upsert", "periods", "insert", "insert", "recheck", "list"]
+    assert _kinds(conn) == [
+        "upsert",
+        "periods",
+        "insert",
+        "insert",
+        "recheck",
+        "spike",
+        "list",
+    ]
     inserts = [
         p for q, p in conn.statements if q.startswith("INSERT INTO sensor_config")
     ]
@@ -280,10 +293,14 @@ def test_first_sync_appends_periods_and_rechecks_all_readings():
         (1, None, T1, "degC", None, 40.0, None, None, None, None),
         (1, T1, None, "degC", None, 35.0, None, None, None, None),
     ]
-    [recheck] = [p for q, p in conn.statements if q.startswith("UPDATE reading")]
-    assert recheck == {"sensor_id": 1, "since": None}
+    rechecks = [
+        p
+        for q, p in conn.statements
+        if q.startswith(("UPDATE reading", "SELECT spike"))
+    ]
+    assert rechecks == [{"sensor_id": 1, "since": None}] * 2
     assert result == SyncResult(
-        sensors=1, new=1, appended=2, flags_changed=5, not_in_file=[]
+        sensors=1, new=1, appended=2, flags_changed=7, not_in_file=[]
     )
 
 
@@ -302,19 +319,34 @@ def test_unchanged_sync_writes_nothing():
 def test_new_period_closes_the_open_one_then_rechecks_from_its_start():
     stored = period_rows(SensorEntry.model_validate(_sensor()))
     conn = FakeConn(
-        sensors=[("s", "temperature")], periods={1: stored}, recheck_rowcount=3
+        sensors=[("s", "temperature")],
+        periods={1: stored},
+        recheck_rowcount=3,
+        spike_count=1,
     )
 
     result = sync_sensors(
         conn, _file(_sensor(_config(), _config(valid_from=T1, valid_max=35)))
     )
 
-    assert _kinds(conn) == ["upsert", "periods", "close", "insert", "recheck", "list"]
+    assert _kinds(conn) == [
+        "upsert",
+        "periods",
+        "close",
+        "insert",
+        "recheck",
+        "spike",
+        "list",
+    ]
     [close] = [p for q, p in conn.statements if q.startswith("UPDATE sensor_config")]
     assert close == (T1, 1)
-    [recheck] = [p for q, p in conn.statements if q.startswith("UPDATE reading")]
-    assert recheck == {"sensor_id": 1, "since": T1}
-    assert (result.appended, result.flags_changed) == (1, 3)
+    rechecks = [
+        p
+        for q, p in conn.statements
+        if q.startswith(("UPDATE reading", "SELECT spike"))
+    ]
+    assert rechecks == [{"sensor_id": 1, "since": T1}] * 2
+    assert (result.appended, result.flags_changed) == (1, 4)
 
 
 def test_conflict_names_the_sensor_and_writes_nothing_more():

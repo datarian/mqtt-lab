@@ -210,6 +210,12 @@ _RECHECK = (
     "AND time >= coalesce(%(since)s, '-infinity'::timestamptz) "
     "AND flag <> ((flag & ~3) | config_flags(sensor_id, time, value))"
 )
+# Spike bits (4) depend on max_rate, so a new period re-evaluates them too.
+# Returns the number of flags changed.
+_SPIKE_RECHECK = (
+    "SELECT spike_check(coalesce(%(since)s, '-infinity'::timestamptz), "
+    "'infinity', %(sensor_id)s)"
+)
 
 
 def sync_sensors(conn: psycopg.Connection, sensors: SensorsFile) -> SyncResult:
@@ -237,11 +243,14 @@ def sync_sensors(conn: psycopg.Connection, sensors: SensorsFile) -> SyncResult:
                 cur.execute(_CLOSE_PERIOD, (plan.close_at, sensor_id))
             cur.executemany(_INSERT_CONFIG, [(sensor_id, *p) for p in plan.append])
             appended += len(plan.append)
-            if plan.changed:  # after close/append, so config_flags sees the new periods
-                cur.execute(
-                    _RECHECK, {"sensor_id": sensor_id, "since": plan.recheck_from}
-                )
+            if plan.changed:  # after close/append, so the checks see the new periods
+                params = {"sensor_id": sensor_id, "since": plan.recheck_from}
+                cur.execute(_RECHECK, params)
                 flags_changed += cur.rowcount
+                cur.execute(_SPIKE_RECHECK, params)
+                spikes = cur.fetchone()
+                assert spikes is not None  # SELECT always yields one row
+                flags_changed += spikes[0]
         cur.execute("SELECT site, signal FROM sensor ORDER BY site, signal")
         listed = {(s.site, s.signal) for s in sensors.sensors}
         not_in_file = [row for row in cur.fetchall() if row not in listed]
