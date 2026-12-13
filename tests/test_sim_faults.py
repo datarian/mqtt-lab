@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 from pydantic import ValidationError
 
-from mqtt_lab.sim.config import DeviceConfig, OutOfRangeFault, SignalConfig
+from mqtt_lab.sim.config import DeviceConfig, OutOfRangeFault, SignalConfig, SpikeFault
 from datetime import UTC, datetime
 
 from mqtt_lab.sim.faults import (
@@ -186,7 +186,8 @@ def _values(device: DeviceConfig) -> dict[str, float]:
 
 
 def test_signals_have_no_value_faults_by_default():
-    assert SignalConfig(base=1.0).faults.out_of_range is None
+    faults = SignalConfig(base=1.0).faults
+    assert faults.out_of_range is None and faults.spike is None
 
 
 def test_out_of_range_fault_is_parsed():
@@ -242,3 +243,76 @@ def test_lost_readings_draw_no_value_faults():
     reading, _ = plan_reading(device, T0, device_rng(1, "d"), faults, until)
     assert reading is None
     assert faults.random() == fault_rng(1, "d").random()
+
+
+SPIKE = {"spike": {"p": 1.0, "magnitude": 8}}
+
+
+def test_spike_fault_is_parsed():
+    signal = SignalConfig.model_validate(
+        {"base": 1.0, "faults": {"spike": {"p": 0.1, "magnitude": 8}}}
+    )
+    assert signal.faults.spike == SpikeFault(p=0.1, magnitude=8.0)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"p": 1.5, "magnitude": 8},
+        {"p": -0.1, "magnitude": 8},
+        {"p": 0.1, "magnitude": 0},
+        {"p": 0.1, "magnitude": -8},
+        {"p": 0.1},
+        {"p": 0.1, "magnitude": 8, "magnitud": 1},
+    ],
+)
+def test_invalid_spike_fault_is_rejected(fault):
+    with pytest.raises(ValidationError):
+        SignalConfig.model_validate({"base": 1.0, "faults": {"spike": fault}})
+
+
+def test_spike_moves_only_the_configured_signal_by_magnitude():
+    clean = _values(_two_signals())
+    spiky = _values(_two_signals(SPIKE))
+    assert abs(spiky["temperature"] - clean["temperature"]) == pytest.approx(8)
+    assert spiky["conductivity"] == clean["conductivity"]
+
+
+def test_spike_goes_both_ways():
+    clean_device, spiky_device = _two_signals(), _two_signals(SPIKE)
+    clean_rng, spiky_rng, faults = (
+        device_rng(1, "d"),
+        device_rng(1, "d"),
+        fault_rng(1, "d"),
+    )
+    upward = set()
+    for i in range(20):
+        t = T0 + timedelta(minutes=i)
+        clean, _ = plan_reading(clean_device, t, clean_rng, fault_rng(1, "x"), None)
+        spiky, _ = plan_reading(spiky_device, t, spiky_rng, faults, None)
+        assert clean is not None and spiky is not None
+        upward.add(spiky.values["temperature"] > clean.values["temperature"])
+    assert upward == {True, False}
+
+
+def test_spike_with_p_zero_changes_nothing():
+    clean = _values(_two_signals())
+    assert _values(_two_signals({"spike": {"p": 0.0, "magnitude": 8}})) == clean
+
+
+def test_out_of_range_wins_over_a_spike():
+    both = {**SPIKE, "out_of_range": {"p": 1.0, "value": -999}}
+    assert _values(_two_signals(both))["temperature"] == -999.0
+
+
+@pytest.mark.parametrize(("p", "draws"), [(0.0, 1), (1.0, 2)])
+def test_spike_draws_once_plus_once_for_the_sign_when_hit(p, draws):
+    values = {"temperature": 12.0, "conductivity": 350.0}
+    rng = fault_rng(1, "d")
+    apply_value_faults(
+        _two_signals({"spike": {"p": p, "magnitude": 8}}), dict(values), rng
+    )
+    expected = fault_rng(1, "d")
+    for _ in range(draws):
+        expected.random()
+    assert rng.random() == expected.random()

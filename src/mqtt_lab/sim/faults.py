@@ -55,11 +55,17 @@ def lost_uses_fcnt(device: DeviceConfig) -> bool:
 def apply_value_faults(
     device: DeviceConfig, values: dict[str, float], rng: random.Random
 ) -> None:
-    """Replace values per signal value fault. Draws only for configured faults."""
+    """Apply per-signal value faults: spike, then out_of_range (which wins).
+
+    Draws only for configured faults, so signals without value faults draw nothing.
+    """
     for name, signal in device.signals.items():
-        fault = signal.faults.out_of_range
-        if fault is not None and rng.random() < fault.p:
-            values[name] = fault.value
+        spike, out_of_range = signal.faults.spike, signal.faults.out_of_range
+        if spike is not None and rng.random() < spike.p:
+            sign = -1 if rng.random() < 0.5 else 1
+            values[name] = round(values[name] + sign * spike.magnitude, signal.decimals)
+        if out_of_range is not None and rng.random() < out_of_range.p:
+            values[name] = out_of_range.value
 
 
 def plan_reading(

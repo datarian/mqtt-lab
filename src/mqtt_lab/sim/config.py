@@ -44,7 +44,15 @@ class OutOfRangeFault(_Strict):
     value: float  # e.g. -999, a typical sensor error code
 
 
+class SpikeFault(_Strict):
+    """With probability `p`, the reading jumps by ± `magnitude` (random sign)."""
+
+    p: float = Field(ge=0, le=1)
+    magnitude: float = Field(gt=0)  # in the signal's unit
+
+
 class ValueFaults(_Strict):
+    spike: SpikeFault | None = None
     out_of_range: OutOfRangeFault | None = None
 
 
