@@ -29,6 +29,8 @@ devices:
     name: lake-probe-1
     site: greifensee
     interval: 30s
+    # Uncomment for outages (~0.2% of readings start a 30 min gap; mode: offline | lost):
+    # faults: { outage: { p: 0.002, duration: 30m, mode: offline } }
     signals:
       temperature: { base: 15.0, daily_amplitude: 1.5, noise: 0.05, decimals: 2 }
       dissolved_oxygen: { base: 9.0, daily_amplitude: 1.2, noise: 0.1, decimals: 2 }

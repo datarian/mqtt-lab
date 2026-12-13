@@ -128,3 +128,25 @@ def test_backfill_values_unchanged_by_late_fault():
 
     late = by_measured(_events(seed=7, faults={"late": {"p": 0.5, "delay": "3m"}}))
     assert late == by_measured(_events(seed=7))
+
+
+OUTAGE = {"p": 0.3, "duration": "2m"}
+
+
+def _a_events(mode: str):
+    events = _events(seed=11, faults={"outage": OUTAGE | {"mode": mode}})
+    return [e for _, e, _ in events if e.device_info.dev_eui == A]
+
+
+def test_offline_outage_leaves_time_gaps_but_no_fcnt_gaps():
+    a = _a_events("offline")
+    assert 0 < len(a) < 10
+    assert [e.f_cnt for e in a] == list(range(len(a)))
+
+
+def test_lost_outage_leaves_fcnt_gaps_matching_time_gaps():
+    a = _a_events("lost")
+    assert 0 < len(a) < 10
+    for e in a:  # every scheduled slot used a frame counter, sent or lost
+        assert e.object is not None
+        assert e.f_cnt == (e.object.measured_at - START) // timedelta(seconds=60)

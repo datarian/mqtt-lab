@@ -3,7 +3,7 @@
 import re
 from datetime import timedelta
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 import yaml
@@ -58,9 +58,22 @@ class LateFault(_Strict):
     delay: Duration
 
 
+class OutageFault(_Strict):
+    """With probability `p` per reading, the device loses readings for `duration`.
+
+    offline: nothing is transmitted (no fCnt gap). lost: uplinks are transmitted but
+    lost on the way, so each one still uses a frame counter (fCnt gap).
+    """
+
+    p: float = Field(ge=0, le=1)
+    duration: Duration
+    mode: Literal["offline", "lost"] = "offline"
+
+
 class TransportFaults(_Strict):
     duplicate: DuplicateFault | None = None
     late: LateFault | None = None
+    outage: OutageFault | None = None
 
 
 class DeviceConfig(_Strict):

@@ -270,3 +270,40 @@ def test_next_wakeup_considers_pending_releases():
     publish_due(FakePublisher(), config, state, NOW)  # type: ignore[arg-type]
     # next measurement at +60s, pending release at +30s
     assert next_wakeup(state) == NOW + timedelta(seconds=30)
+
+
+def test_offline_outage_sends_nothing_and_keeps_fcnt():
+    config = _config(A, faults={"outage": {"p": 1.0, "duration": "5m"}})
+    state = apply_config({}, config, NOW)
+    publisher = FakePublisher()
+
+    _run(publisher, config, state, minutes=10)
+
+    assert publisher.sent == []
+    assert state[A].f_cnt == 0
+
+
+def test_lost_outage_advances_fcnt_per_lost_reading():
+    config = _config(A, faults={"outage": {"p": 1.0, "duration": "5m", "mode": "lost"}})
+    state = apply_config({}, config, NOW)
+
+    _run(FakePublisher(), config, state, minutes=10)
+
+    assert state[A].f_cnt == 11  # readings at 0..10 min, all transmitted and lost
+
+
+def test_values_by_measurement_time_unchanged_by_outages():
+    def by_measured(config):
+        state = apply_config({}, config, NOW)
+        publisher = FakePublisher()
+        _run(publisher, config, state, minutes=30)
+        return {
+            e.object.measured_at: e.object.values for _, e in publisher.sent if e.object
+        }
+
+    with_outages = by_measured(
+        _config(A, faults={"outage": {"p": 0.2, "duration": "3m"}})
+    )
+    plain = by_measured(_config(A))
+    assert 0 < len(with_outages) < len(plain)
+    assert all(plain[t] == v for t, v in with_outages.items())

@@ -191,6 +191,7 @@ running); a changed `broker` needs a restart.
 | `devices[].signals.<name>.decimals` | `2` | rounding |
 | `devices[].faults.duplicate.p` / `.copies` | off / `1` | fault injection, see [Faults](#faults) |
 | `devices[].faults.late.p` / `.delay` | off | fault injection, see [Faults](#faults) |
+| `devices[].faults.outage.p` / `.duration` / `.mode` | off / required / `offline` | fault injection, see [Faults](#faults) |
 
 Each value is `base + daily_amplitude · sin(daily cycle peaking at 15:00 UTC) + N(0, noise²)`,
 rounded to `decimals`. Readings are stamped with the device's scheduled time, so they
@@ -244,9 +245,11 @@ doesn't change the generated values.
 |---|---|---|
 | `duplicate` | `{p: 0.05, copies: 2}` | with probability `p` per uplink, `copies` extra byte-identical messages (same `deduplicationId`, same `fCnt`), as with QoS 1 redelivery |
 | `late` | `{p: 0.05, delay: 2h}` | with probability `p`, the reading is held back and sent `delay` later: `measured_at` keeps the measurement time, `time` is when it was sent, and `fCnt` is the next frame counter at sending (like a device forwarding buffered readings) |
+| `outage` | `{p: 0.002, duration: 30m, mode: offline}` | with probability `p` per reading, an outage starts: every reading scheduled within `duration` is lost. `offline`: the device doesn't transmit, `fCnt` has no gap. `lost`: uplinks are sent but lost on the way, so `fCnt` jumps by the number lost |
 
 `sim.yaml` has commented-out examples: `duplicate` on `river-probe-1`, `late` on
-`river-probe-2`; uncomment one to try.
+`river-probe-2`, `outage` on `lake-probe-1`; uncomment one to try. Every outage start is
+logged with device, mode and end time.
 The simulator's log line then reads `published N (incl. D duplicates), acked N`, and the
 ingest logs `0 rows inserted` for each duplicate: the primary key absorbs them.
 
@@ -264,6 +267,16 @@ late-data case that rollups have to handle. In `just sim`, held-back readings wa
 memory and are discarded (with a log line) on Ctrl-C; a device removed by hot reload
 still sends the readings it holds. In `just backfill`, readings due after the end of the
 backfill are sent at the end with a shorter delay.
+
+Outages show up as gaps longer than the device's interval. Readings already held back by
+`late` are still sent during an outage (a simplification). Find the gaps with:
+
+```sh
+just psql -c "select prev as gap_start, time as gap_end, time - prev as length
+  from (select time, lag(time) over (order by time) as prev from reading
+        where site = 'greifensee' and signal = 'temperature') g
+  where time - prev > interval '30 seconds'"
+```
 
 ## Quick start
 

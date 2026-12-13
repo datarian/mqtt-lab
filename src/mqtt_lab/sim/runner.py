@@ -12,9 +12,9 @@ import yaml
 from pydantic import ValidationError
 
 from mqtt_lab.sim.config import DeviceConfig, SimConfig, load_config
-from mqtt_lab.sim.faults import Pending, duplicate_count, fault_rng, late_delay
+from mqtt_lab.sim.faults import Pending, fault_rng, lost_uses_fcnt, plan_reading
 from mqtt_lab.sim.publisher import Publisher, build_uplink, uplink_topic
-from mqtt_lab.sim.values import device_rng, device_values
+from mqtt_lab.sim.values import device_rng
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +31,7 @@ class DeviceState:
     next_due: datetime
     f_cnt: int = 0
     pending: list[Pending] = field(default_factory=list)  # heap of late uplinks
+    outage_until: datetime | None = None
     active: bool = True  # False: removed from config, only sends its pending uplinks
 
 
@@ -105,14 +106,18 @@ def publish_due(
             )
             sent += 1
     for s in due_devices(state, now):
-        values = device_values(s.config, s.next_due, s.rng)
-        copies = duplicate_count(s.config, s.fault_rng)
-        if delay := late_delay(s.config, s.fault_rng):
-            heapq.heappush(
-                s.pending, Pending(s.next_due + delay, s.next_due, values, copies)
-            )
+        reading, s.outage_until = plan_reading(
+            s.config, s.next_due, s.rng, s.fault_rng, s.outage_until
+        )
+        if reading is None:  # lost in an outage
+            if lost_uses_fcnt(s.config):
+                s.f_cnt += 1
+        elif reading.release_at > s.next_due:  # late
+            heapq.heappush(s.pending, reading)
         else:
-            _transmit(publisher, config, s, s.next_due, now, values, copies)
+            _transmit(
+                publisher, config, s, s.next_due, now, reading.values, reading.copies
+            )
             sent += 1
         while s.next_due <= now:  # skip slots missed while we were behind
             s.next_due += s.config.interval

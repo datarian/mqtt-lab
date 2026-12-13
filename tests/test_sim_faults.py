@@ -4,7 +4,10 @@ import pytest
 from pydantic import ValidationError
 
 from mqtt_lab.sim.config import DeviceConfig, SignalConfig
-from mqtt_lab.sim.faults import duplicate_count, fault_rng, late_delay
+from datetime import UTC, datetime
+
+from mqtt_lab.sim.faults import duplicate_count, fault_rng, late_delay, plan_reading
+from mqtt_lab.sim.values import device_rng
 
 
 def _device(faults: dict | None = None) -> DeviceConfig:
@@ -91,3 +94,62 @@ def test_late_delay_follows_p():
     assert {late_delay(never, rng) for _ in range(50)} == {None}
     always = _device({"late": {"p": 1.0, "delay": "5m"}})
     assert {late_delay(always, rng) for _ in range(50)} == {timedelta(minutes=5)}
+
+
+T0 = datetime(2026, 12, 13, tzinfo=UTC)
+
+
+def test_outage_mode_defaults_to_offline():
+    outage = _device({"outage": {"p": 0.1, "duration": "30m"}}).faults.outage
+    assert outage is not None
+    assert (outage.mode, outage.duration) == ("offline", timedelta(minutes=30))
+
+
+@pytest.mark.parametrize(
+    "outage",
+    [
+        {"p": 0.1},
+        {"p": 0.1, "duration": "30m", "mode": "broken"},
+        {"p": -1, "duration": "1m"},
+    ],
+)
+def test_invalid_outage_fault_is_rejected(outage):
+    with pytest.raises(ValidationError):
+        _device({"outage": outage})
+
+
+def test_plan_reading_without_faults_is_on_time():
+    reading, until = plan_reading(
+        _device(), T0, device_rng(1, "d"), fault_rng(1, "d"), None
+    )
+    assert reading is not None
+    assert (reading.release_at, reading.measured_at, reading.copies) == (T0, T0, 0)
+    assert until is None
+
+
+def test_outage_starts_with_this_reading():
+    device = _device({"outage": {"p": 1.0, "duration": "5m"}})
+    reading, until = plan_reading(
+        device, T0, device_rng(1, "d"), fault_rng(1, "d"), None
+    )
+    assert reading is None
+    assert until == T0 + timedelta(minutes=5)
+
+
+def test_readings_inside_the_window_are_lost_and_after_it_resume():
+    device = _device({"outage": {"p": 0.0, "duration": "5m"}})
+    until = T0 + timedelta(minutes=5)
+    rng, faults = device_rng(1, "d"), fault_rng(1, "d")
+
+    inside, still = plan_reading(device, T0 + timedelta(minutes=4), rng, faults, until)
+    assert inside is None and still == until
+
+    after, cleared = plan_reading(device, until, rng, faults, until)
+    assert after is not None and cleared is None
+
+
+def test_late_reading_gets_release_time_after_delay():
+    device = _device({"late": {"p": 1.0, "delay": "2m"}})
+    reading, _ = plan_reading(device, T0, device_rng(1, "d"), fault_rng(1, "d"), None)
+    assert reading is not None
+    assert reading.release_at == T0 + timedelta(minutes=2)

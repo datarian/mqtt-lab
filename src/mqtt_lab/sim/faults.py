@@ -1,15 +1,19 @@
 """Fault injection: decide per uplink which faults to apply."""
 
+import logging
 import random
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from mqtt_lab.sim.config import DeviceConfig
+from mqtt_lab.sim.values import device_values
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(order=True)
 class Pending:
-    """A late uplink waiting to be sent; ordered by release time (for heapq)."""
+    """A reading to send at `release_at` (later than measured_at if late); heap-ordered."""
 
     release_at: datetime
     measured_at: datetime = field(compare=False)
@@ -40,3 +44,34 @@ def late_delay(device: DeviceConfig, rng: random.Random) -> timedelta | None:
     if late is None or rng.random() >= late.p:
         return None
     return late.delay
+
+
+def lost_uses_fcnt(device: DeviceConfig) -> bool:
+    """Whether readings lost in an outage still use up a frame counter."""
+    outage = device.faults.outage
+    return outage is not None and outage.mode == "lost"
+
+
+def plan_reading(
+    device: DeviceConfig,
+    t: datetime,
+    rng: random.Random,
+    faults: random.Random,
+    outage_until: datetime | None,
+) -> tuple[Pending | None, datetime | None]:
+    """Values and fault decisions for the reading scheduled at `t`.
+
+    Returns the reading (None if lost in an outage) and the updated outage end.
+    Values are drawn even for lost readings, so faults never shift other values.
+    """
+    values = device_values(device, t, rng)
+    if outage_until is not None and t < outage_until:
+        return None, outage_until
+    outage = device.faults.outage
+    if outage is not None and faults.random() < outage.p:
+        until = t + outage.duration
+        log.info("%s: outage (%s) from %s until %s", device.name, outage.mode, t, until)
+        return None, until
+    copies = duplicate_count(device, faults)
+    delay = late_delay(device, faults)
+    return Pending(t + delay if delay else t, t, values, copies), None
