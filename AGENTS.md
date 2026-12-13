@@ -115,7 +115,8 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
 - Simplest thing that works; no abstractions that weren't asked for.
 - Don't touch code unrelated to the task.
 - Small, single-topic PRs (aim for < ~250 changed lines, ~10 files). Never commit to
-  `main`; one feature branch per topic, merged locally by the owner (no remote yet).
+  `main`; one feature branch per topic, merged locally by the owner. The remote is
+  `origin` = `github.com/datarian/mqtt-lab` (private).
   Keep schema changes in separate commits from feature code.
 - Keep `README.md` current with every change, including its mermaid diagrams of the
   system. Update the task list in this file as items get done.
