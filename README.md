@@ -270,6 +270,10 @@ same topic and format as live traffic. Every 1000 messages it waits for a PUBACK
 keeps memory bounded. It uses its own MQTT client ID, so it can run while `just sim` is
 running. With the example `sim.yaml`, one day is 5760 messages.
 
+Backfilled readings are older than the spike job's 6 h window, so they get no `spike`
+bits on their own. Once the ingest has caught up, run
+`just recheck-spikes <backfill start>` (see [Spike check](#spike-check)).
+
 ```mermaid
 sequenceDiagram
     participant S as mqtt-lab-sim backfill
@@ -389,7 +393,8 @@ match.
 
 New periods may start in the past (a recalibration recorded a day late). The readings
 such a period takes over are **rechecked** in the same transaction: their
-`out_of_range`/`no_config` bits are recomputed with `config_flags()`; other bits stay.
+`out_of_range`/`no_config` bits are recomputed with `config_flags()` and their `spike`
+bit with `spike_check()` (a new `max_rate` changes what counts as a spike).
 Retiring a sensor in the past turns its later readings into `no_config`.
 
 ```
@@ -405,6 +410,7 @@ Recheck by hand (after fixing a period by SQL):
 ```sh
 just psql -c "update reading set flag = (flag & ~3) | config_flags(sensor_id, time, value)
   where flag <> ((flag & ~3) | config_flags(sensor_id, time, value))"
+just recheck-spikes -infinity
 ```
 
 ```mermaid
@@ -444,27 +450,54 @@ Each reading has a `flag` bitmask; `value` is never changed. A reading with
 |---|---|---|---|
 | 0 | 1 | `out_of_range` | `value` is below `valid_min` or above `valid_max` of the config period covering the reading's time |
 | 1 | 2 | `no_config` | no config period of the sensor covers the reading's time (e.g. a retired sensor still sending) |
+| 2 | 4 | `spike` | the reading jumps away from the previous reading and back to the next one, both faster than `max_rate` (see [Spike check](#spike-check)) |
 
 A period that leaves `valid_min`/`valid_max` empty switches the range check off for
-that sensor: no bit. Spike, flatline and gap checks will take the next bits.
+that sensor: no bit. Flatline and gap checks will take the next bits.
 
 The bits are computed in the database by one function, `config_flags(sensor_id, time,
 value)`, which the ingest's insert calls for every reading (so replays get flags too).
 A duplicate keeps the flag of its first arrival.
 
 When sensor metadata gains a period that starts in the past, `just sync-sensors`
-rechecks the affected readings (see [Sensor metadata](#sensor-metadata)). Rollups
-built later (continuous aggregates) won't see such changes on their own for older
-time ranges; they will need a refresh of the rechecked range.
+rechecks the affected readings (see [Sensor metadata](#sensor-metadata)). The spike
+check also changes flags after insert. Rollups built later (continuous aggregates)
+won't see such changes on their own for older time ranges; they will need a refresh
+of the rechecked range.
 
 ```sh
 # share of flagged readings per sensor
 just psql -c "select s.site, s.signal, count(*) filter (where r.flag & 1 <> 0) as out_of_range,
-  count(*) filter (where r.flag & 2 <> 0) as no_config, count(*) as total
+  count(*) filter (where r.flag & 2 <> 0) as no_config,
+  count(*) filter (where r.flag & 4 <> 0) as spike, count(*) as total
   from reading r join sensor s on s.id = r.sensor_id group by 1, 2 order by 1, 2"
 
 # what would a value get? (handy when tuning sensors.yaml)
 just psql -c "select config_flags(1, now(), 85)"
+```
+
+### Spike check
+
+A spike is a single reading that jumps out and back: the rate from the previous
+reading and the rate to the next one (|Δvalue| / Δt in unit per minute, by measured
+time) both exceed the sensor's `max_rate`, in opposite directions. Only the outlier
+is flagged; a level shift (jump without return) is not, and neither is a jump after a
+gap, because the long Δt keeps the rate small. Readings without `max_rate` or without
+a neighbour on both sides are never spikes.
+
+The check needs the *next* reading, so it can't run at insert. It runs in the
+database: the function `spike_check(from, to, sensor_id)` re-evaluates the `spike` bit
+for a time range, and a TimescaleDB job (`spike_job`) calls it every minute for the
+last 6 hours. A late reading inside those 6 hours updates its neighbours' bits on the
+next run. For readings that arrive later than that, including everything a
+[backfill](#backfill) writes, rerun the check by hand once the ingest has caught up:
+
+```sh
+just jobs                                                  # job status, last run, failures
+just recheck-spikes 2026-12-01                              # all sensors from a time on
+just recheck-spikes 2026-12-01 limmat-zurich/temperature    # one sensor (an unknown name rechecks all)
+just psql -c "select alter_job(job_id, config => '{\"lookback\": \"1 day\"}')
+  from timescaledb_information.jobs where proc_name = 'spike_job'"   # widen the window
 ```
 
 ## Quick start
@@ -492,6 +525,8 @@ Run `just` to list all recipes:
 | `just sim [config]` | run the sensor simulator (default `sim.yaml`; edits apply live) |
 | `just backfill [days] [config]` | publish N days (default 14) of simulated history |
 | `just sync-sensors [file]` | write sensor metadata from `sensors.yaml` (or another file) to the DB |
+| `just recheck-spikes <since> [site/signal]` | re-evaluate spike flags from a time on (for data later than the job's 6 h window) |
+| `just jobs` | TimescaleDB background jobs (spike check) and their last runs |
 | `just ingest` | run the ingest service (MQTT → TimescaleDB) |
 | `just dead-letters` | list the latest rejected uplinks |
 | `just replay-dead-letters` | re-run rejected uplinks through the ingest; deletes the accepted ones |
