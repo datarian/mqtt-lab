@@ -1,10 +1,12 @@
 """Sensor metadata: `sensors.yaml`, validated with pydantic, and its sync into the DB."""
 
+from dataclasses import dataclass
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 from typing import Self
 
+import psycopg
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -83,3 +85,67 @@ class SensorsFile(_Strict):
 
 def load_sensors(path: Path) -> SensorsFile:
     return SensorsFile.model_validate(yaml.safe_load(path.read_text()))
+
+
+@dataclass
+class SyncResult:
+    sensors: int
+    new: int
+    periods: int
+    not_in_file: list[tuple[str, str]]
+
+    def summary(self) -> str:
+        missing = ", ".join(f"{s}/{g}" for s, g in self.not_in_file) or "none"
+        return (
+            f"{self.sensors} sensors ({self.new} new), "
+            f"{self.periods} config periods written; not in file: {missing}"
+        )
+
+
+_UPSERT_SENSOR = (
+    "INSERT INTO sensor (site, signal) VALUES (%s, %s) "
+    "ON CONFLICT (site, signal) DO UPDATE SET site = EXCLUDED.site "  # no-op, so RETURNING has the id
+    "RETURNING id, xmax = 0"  # xmax = 0: the row was inserted, not updated
+)
+_INSERT_CONFIG = (
+    "INSERT INTO sensor_config (sensor_id, period, unit, valid_min, valid_max, "
+    "expected_interval, max_rate, flatline_window, flatline_tolerance) "
+    "VALUES (%s, tstzrange(%s, %s), %s, %s, %s, %s, %s, %s, %s)"  # NULL bound = unbounded
+)
+
+
+def sync_sensors(conn: psycopg.Connection, sensors: SensorsFile) -> SyncResult:
+    """Make the listed sensors' periods match the file, in one transaction.
+
+    Sensors in the DB but not in the file are left unchanged and reported.
+    """
+    new = periods = 0
+    with conn.transaction(), conn.cursor() as cur:
+        for sensor in sensors.sensors:
+            cur.execute(_UPSERT_SENSOR, (sensor.site, sensor.signal))
+            row = cur.fetchone()
+            assert row is not None  # RETURNING always yields the row
+            sensor_id, inserted = row
+            new += inserted
+            cur.execute("DELETE FROM sensor_config WHERE sensor_id = %s", (sensor_id,))
+            rows = [
+                (
+                    sensor_id,
+                    lower,
+                    upper,
+                    c.unit,
+                    c.valid_min,
+                    c.valid_max,
+                    c.expected_interval,
+                    c.max_rate,
+                    c.flatline_window,
+                    c.flatline_tolerance,
+                )
+                for lower, upper, c in sensor.periods()
+            ]
+            cur.executemany(_INSERT_CONFIG, rows)
+            periods += len(rows)
+        cur.execute("SELECT site, signal FROM sensor ORDER BY site, signal")
+        listed = {(s.site, s.signal) for s in sensors.sensors}
+        not_in_file = [row for row in cur.fetchall() if row not in listed]
+    return SyncResult(len(sensors.sensors), new, periods, not_in_file)

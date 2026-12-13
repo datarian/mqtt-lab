@@ -1,10 +1,17 @@
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from mqtt_lab.sensors import SensorEntry, SensorsFile, load_sensors
+from mqtt_lab.sensors import (
+    SensorEntry,
+    SensorsFile,
+    SyncResult,
+    load_sensors,
+    sync_sensors,
+)
 from mqtt_lab.sim.config import load_config
 
 ROOT = Path(__file__).parent.parent
@@ -98,3 +105,117 @@ def test_invalid_sensor_is_rejected(sensor, message):
 def test_duplicate_sensor_is_rejected():
     with pytest.raises(ValidationError, match="duplicate sensor: s/temperature"):
         SensorsFile.model_validate({"sensors": [_sensor(), _sensor()]})
+
+
+class FakeCursor:
+    """Records statements; emulates the sensor upsert and the sensor listing."""
+
+    def __init__(self, conn: "FakeConn") -> None:
+        self.conn = conn
+        self.result: list[tuple] = []
+
+    def __enter__(self) -> "FakeCursor":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        pass
+
+    def execute(self, query: str, params: tuple = ()) -> None:
+        assert self.conn.in_transaction, "statement outside the transaction"
+        self.conn.statements.append((query, params))
+        if query.startswith("INSERT INTO sensor ("):
+            new = params not in self.conn.sensors
+            sensor_id = self.conn.sensors.setdefault(params, len(self.conn.sensors) + 1)
+            self.result = [(sensor_id, new)]
+        elif query.startswith("SELECT site, signal FROM sensor"):
+            self.result = sorted(self.conn.sensors)
+
+    def executemany(self, query: str, params_seq: list[tuple]) -> None:
+        for params in params_seq:
+            self.execute(query, params)
+
+    def fetchone(self) -> tuple:
+        return self.result[0]
+
+    def fetchall(self) -> list[tuple]:
+        return self.result
+
+
+class FakeConn:
+    def __init__(self, sensors: tuple | list = ()) -> None:
+        self.sensors = {key: i for i, key in enumerate(sensors, start=1)}
+        self.statements: list[tuple[str, tuple]] = []
+        self.in_transaction = False
+
+    @contextmanager
+    def transaction(self):
+        self.in_transaction = True
+        try:
+            yield
+        finally:
+            self.in_transaction = False
+
+    def cursor(self) -> FakeCursor:
+        return FakeCursor(self)
+
+
+DELETE_CONFIGS = "DELETE FROM sensor_config WHERE sensor_id = %s"
+
+
+def _config_rows(conn: FakeConn) -> list[tuple]:
+    return [p for q, p in conn.statements if q.startswith("INSERT INTO sensor_config")]
+
+
+def test_sync_writes_one_row_per_period_inside_a_transaction():
+    conn = FakeConn()
+    sensors = SensorsFile.model_validate(
+        {
+            "sensors": [
+                _sensor(
+                    _config(),
+                    _config(valid_from=T1, valid_max=35, expected_interval="60s"),
+                )
+            ]
+        }
+    )
+
+    result = sync_sensors(conn, sensors)  # FakeCursor asserts the transaction
+
+    assert _config_rows(conn) == [
+        (1, None, T1, "degC", None, None, None, None, None, None),
+        (1, T1, None, "degC", None, 35.0, timedelta(seconds=60), None, None, None),
+    ]
+    assert result == SyncResult(sensors=1, new=1, periods=2, not_in_file=[])
+
+
+def test_sync_replaces_the_periods_of_an_existing_sensor():
+    conn = FakeConn(sensors=[("s", "temperature")])
+
+    result = sync_sensors(conn, SensorsFile.model_validate({"sensors": [_sensor()]}))
+
+    delete = conn.statements.index((DELETE_CONFIGS, (1,)))
+    first_insert = next(
+        i
+        for i, (q, _) in enumerate(conn.statements)
+        if q.startswith("INSERT INTO sensor_config")
+    )
+    assert delete < first_insert
+    assert result.new == 0
+
+
+def test_sync_leaves_sensors_missing_from_the_file_alone():
+    conn = FakeConn(sensors=[("old-site", "ph")])  # id 1
+
+    result = sync_sensors(conn, SensorsFile.model_validate({"sensors": [_sensor()]}))
+
+    assert result.not_in_file == [("old-site", "ph")]
+    assert (DELETE_CONFIGS, (1,)) not in conn.statements
+    assert (DELETE_CONFIGS, (2,)) in conn.statements
+
+
+def test_sync_result_summary():
+    result = SyncResult(sensors=7, new=2, periods=9, not_in_file=[("old", "ph")])
+    assert result.summary() == (
+        "7 sensors (2 new), 9 config periods written; not in file: old/ph"
+    )
+    assert SyncResult(1, 0, 1, []).summary().endswith("not in file: none")
