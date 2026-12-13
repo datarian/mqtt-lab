@@ -202,8 +202,6 @@ _CLOSE_PERIOD = (
 )
 # Recompute the config-based bits (1 out_of_range, 2 no_config) from `since` onwards;
 # other bits stay. rowcount = flags that actually changed.
-# Rollups: continuous aggregates refresh automatically only inside their policy
-# window, so once they exist, the sync must also refresh them from `since` onwards.
 _RECHECK = (
     "UPDATE reading SET flag = (flag & ~3) | config_flags(sensor_id, time, value) "
     "WHERE sensor_id = %(sensor_id)s "
@@ -216,16 +214,31 @@ _SPIKE_RECHECK = (
     "SELECT spike_check(coalesce(%(since)s, '-infinity'::timestamptz), "
     "'infinity', %(sensor_id)s)"
 )
+# Rollups refresh automatically only inside their 1-day policy window, so after a
+# recheck they are refreshed from its start (NULL = from the beginning). Must run
+# outside a transaction. Once raw retention exists, the start must be capped at the
+# retention cutoff: refreshing over dropped raw data deletes those rollup buckets.
+_REFRESH_ROLLUPS = (
+    "CALL refresh_continuous_aggregate('reading_5m', %s::timestamptz, NULL)",
+    "CALL refresh_continuous_aggregate('reading_1h', %s::timestamptz, NULL)",
+)
+
+
+def _earliest(times: list[datetime | None]) -> datetime | None:
+    """Earliest time; None (= from the beginning) wins."""
+    return None if None in times else min(t for t in times if t is not None)
 
 
 def sync_sensors(conn: psycopg.Connection, sensors: SensorsFile) -> SyncResult:
-    """Append the file's new periods and recheck affected flags, in one transaction.
+    """Append the file's new periods and recheck affected flags, then refresh the rollups.
 
     Stored periods are never changed (only the open one may be closed); any other
     difference raises PeriodConflict and rolls everything back. Sensors in the DB
-    but not in the file are left unchanged and reported.
+    but not in the file are left unchanged and reported. Rollups are refreshed after
+    the commit, from the earliest recheck.
     """
     new = appended = flags_changed = 0
+    recheck_starts: list[datetime | None] = []
     with conn.transaction(), conn.cursor() as cur:
         for sensor in sensors.sensors:
             cur.execute(_UPSERT_SENSOR, (sensor.site, sensor.signal))
@@ -251,7 +264,13 @@ def sync_sensors(conn: psycopg.Connection, sensors: SensorsFile) -> SyncResult:
                 spikes = cur.fetchone()
                 assert spikes is not None  # SELECT always yields one row
                 flags_changed += spikes[0]
+                recheck_starts.append(plan.recheck_from)
         cur.execute("SELECT site, signal FROM sensor ORDER BY site, signal")
         listed = {(s.site, s.signal) for s in sensors.sensors}
         not_in_file = [row for row in cur.fetchall() if row not in listed]
+    # After the commit: refresh_continuous_aggregate refuses transactions.
+    if recheck_starts:
+        with conn.cursor() as cur:
+            for statement in _REFRESH_ROLLUPS:
+                cur.execute(statement, (_earliest(recheck_starts),))
     return SyncResult(len(sensors.sensors), new, appended, flags_changed, not_in_file)

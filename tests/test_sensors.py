@@ -195,7 +195,9 @@ class FakeCursor:
         pass
 
     def execute(self, query: str, params: tuple | dict = ()) -> None:
-        assert self.conn.in_transaction, "statement outside the transaction"
+        refresh = query.startswith("CALL refresh_continuous_aggregate")
+        # refresh_continuous_aggregate refuses transactions; everything else is inside one
+        assert self.conn.in_transaction != refresh, f"wrong transaction state: {query}"
         self.conn.statements.append((query, params))
         if query.startswith("INSERT INTO sensor ("):
             new = params not in self.conn.sensors
@@ -258,11 +260,17 @@ def _kinds(conn: FakeConn) -> list[str]:
         "UPDATE reading": "recheck",
         "SELECT spike_check": "spike",
         "SELECT site, signal": "list",
+        "CALL refresh_continuous_aggregate": "refresh",
     }
     return [
         next(kind for prefix, kind in kinds.items() if q.startswith(prefix))
         for q, _ in conn.statements
     ]
+
+
+def _refreshes(conn: FakeConn) -> list[tuple[str, tuple | dict]]:
+    """(aggregate, params) of each rollup refresh, in order."""
+    return [(q.split("'")[1], p) for q, p in conn.statements if q.startswith("CALL")]
 
 
 def _file(*sensors: dict) -> SensorsFile:
@@ -285,7 +293,10 @@ def test_first_sync_appends_periods_and_rechecks_all_readings():
         "recheck",
         "spike",
         "list",
+        "refresh",
+        "refresh",
     ]
+    assert _refreshes(conn) == [("reading_5m", (None,)), ("reading_1h", (None,))]
     inserts = [
         p for q, p in conn.statements if q.startswith("INSERT INTO sensor_config")
     ]
@@ -337,7 +348,10 @@ def test_new_period_closes_the_open_one_then_rechecks_from_its_start():
         "recheck",
         "spike",
         "list",
+        "refresh",
+        "refresh",
     ]
+    assert _refreshes(conn) == [("reading_5m", (T1,)), ("reading_1h", (T1,))]
     [close] = [p for q, p in conn.statements if q.startswith("UPDATE sensor_config")]
     assert close == (T1, 1)
     rechecks = [
@@ -347,6 +361,30 @@ def test_new_period_closes_the_open_one_then_rechecks_from_its_start():
     ]
     assert rechecks == [{"sensor_id": 1, "since": T1}] * 2
     assert (result.appended, result.flags_changed) == (1, 4)
+
+
+def test_rollups_are_refreshed_once_from_the_earliest_recheck():
+    stored = period_rows(SensorEntry.model_validate(_sensor()))
+    conn = FakeConn(
+        sensors=[("s", "temperature"), ("s", "ph")], periods={1: stored, 2: stored}
+    )
+    later = _sensor(_config(), _config(valid_from=T2))
+    earlier = _sensor(_config(), _config(valid_from=T1), signal="ph")
+
+    sync_sensors(conn, _file(later, earlier))
+
+    assert _refreshes(conn) == [("reading_5m", (T1,)), ("reading_1h", (T1,))]
+
+
+def test_a_new_sensor_makes_the_refresh_start_at_the_beginning():
+    stored = period_rows(SensorEntry.model_validate(_sensor()))
+    conn = FakeConn(sensors=[("s", "temperature")], periods={1: stored})
+    changed = _sensor(_config(), _config(valid_from=T1))
+    new = _sensor(signal="ph")
+
+    sync_sensors(conn, _file(changed, new))
+
+    assert _refreshes(conn) == [("reading_5m", (None,)), ("reading_1h", (None,))]
 
 
 def test_conflict_names_the_sensor_and_writes_nothing_more():
