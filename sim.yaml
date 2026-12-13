@@ -20,6 +20,8 @@ devices:
     name: river-probe-2
     site: aare-bern
     interval: 60s
+    # Uncomment to deliver 5% of uplinks 2 h late (measured_at stays, fCnt follows sending):
+    # faults: { late: { p: 0.05, delay: 2h } }
     signals:
       temperature: { base: 10.5, daily_amplitude: 2.5, noise: 0.1, decimals: 2 }
       conductivity: { base: 300, noise: 4, decimals: 0 }

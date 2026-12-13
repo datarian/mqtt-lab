@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from mqtt_lab.sim.config import DeviceConfig, SignalConfig
-from mqtt_lab.sim.faults import duplicate_count, fault_rng
+from mqtt_lab.sim.faults import duplicate_count, fault_rng, late_delay
 
 
 def _device(faults: dict | None = None) -> DeviceConfig:
@@ -22,6 +22,7 @@ def _device(faults: dict | None = None) -> DeviceConfig:
 
 def test_no_faults_by_default():
     assert _device().faults.duplicate is None
+    assert _device().faults.late is None
 
 
 def test_duplicate_copies_default_to_one():
@@ -67,3 +68,26 @@ def test_seeded_faults_are_reproducible_and_roughly_match_p():
     run_b = [duplicate_count(device, b) for _ in range(1000)]
     assert run_a == run_b
     assert 150 < sum(run_a) < 250
+
+
+def test_late_delay_is_parsed():
+    late = _device({"late": {"p": 0.1, "delay": "2h"}}).faults.late
+    assert late is not None
+    assert late.delay == timedelta(hours=2)
+
+
+@pytest.mark.parametrize(
+    "late", [{"p": 0.1}, {"p": 0.1, "delay": "0s"}, {"p": 2, "delay": "1m"}]
+)
+def test_invalid_late_fault_is_rejected(late):
+    with pytest.raises(ValidationError):
+        _device({"late": late})
+
+
+def test_late_delay_follows_p():
+    rng = fault_rng(1, "dev")
+    assert {late_delay(_device(), rng) for _ in range(50)} == {None}
+    never = _device({"late": {"p": 0.0, "delay": "5m"}})
+    assert {late_delay(never, rng) for _ in range(50)} == {None}
+    always = _device({"late": {"p": 1.0, "delay": "5m"}})
+    assert {late_delay(always, rng) for _ in range(50)} == {timedelta(minutes=5)}

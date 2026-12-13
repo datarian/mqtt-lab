@@ -98,3 +98,33 @@ def test_backfill_values_unchanged_by_faults():
 
     faulty = _events(seed=7, faults={"duplicate": {"p": 0.5, "copies": 1}})
     assert values(faulty) == values(_events(seed=7))
+
+
+def test_late_uplinks_arrive_delay_later_in_transmission_order():
+    events = _events(faults={"late": {"p": 1.0, "delay": "2m"}})
+    end = START + timedelta(minutes=10)
+
+    times = [e.time for _, e, _ in events]
+    assert times == sorted(times)  # stream is ordered by transmission time
+    for _, e, _ in events:
+        assert e.object is not None
+        assert e.time == min(e.object.measured_at + timedelta(minutes=2), end)
+
+
+def test_late_frame_counters_follow_transmission_order():
+    events = _events(seed=5, faults={"late": {"p": 0.5, "delay": "3m"}})
+    a = [e for _, e, _ in events if e.device_info.dev_eui == A]
+    assert [e.f_cnt for e in a] == list(range(10))
+    assert len(a) == 10  # nothing lost: late readings near the end are flushed
+
+
+def test_backfill_values_unchanged_by_late_fault():
+    def by_measured(events):
+        return {
+            (e.device_info.dev_eui, e.object.measured_at): e.object.values
+            for _, e, _ in events
+            if e.object
+        }
+
+    late = by_measured(_events(seed=7, faults={"late": {"p": 0.5, "delay": "3m"}}))
+    assert late == by_measured(_events(seed=7))

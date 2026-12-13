@@ -51,8 +51,16 @@ class DuplicateFault(_Strict):
     copies: int = Field(default=1, ge=1)
 
 
+class LateFault(_Strict):
+    """Hold back an uplink with probability `p`; it is sent `delay` after measurement."""
+
+    p: float = Field(ge=0, le=1)
+    delay: Duration
+
+
 class TransportFaults(_Strict):
     duplicate: DuplicateFault | None = None
+    late: LateFault | None = None
 
 
 class DeviceConfig(_Strict):

@@ -190,6 +190,7 @@ running); a changed `broker` needs a restart.
 | `devices[].signals.<name>.noise` | `0` | standard deviation of gaussian noise |
 | `devices[].signals.<name>.decimals` | `2` | rounding |
 | `devices[].faults.duplicate.p` / `.copies` | off / `1` | fault injection, see [Faults](#faults) |
+| `devices[].faults.late.p` / `.delay` | off | fault injection, see [Faults](#faults) |
 
 Each value is `base + daily_amplitude · sin(daily cycle peaking at 15:00 UTC) + N(0, noise²)`,
 rounded to `decimals`. Readings are stamped with the device's scheduled time, so they
@@ -242,8 +243,10 @@ doesn't change the generated values.
 | Fault | Config | What it simulates |
 |---|---|---|
 | `duplicate` | `{p: 0.05, copies: 2}` | with probability `p` per uplink, `copies` extra byte-identical messages (same `deduplicationId`, same `fCnt`), as with QoS 1 redelivery |
+| `late` | `{p: 0.05, delay: 2h}` | with probability `p`, the reading is held back and sent `delay` later: `measured_at` keeps the measurement time, `time` is when it was sent, and `fCnt` is the next frame counter at sending (like a device forwarding buffered readings) |
 
-`sim.yaml` has a commented-out `duplicate` line on `river-probe-1`; uncomment it to try.
+`sim.yaml` has commented-out examples: `duplicate` on `river-probe-1`, `late` on
+`river-probe-2`; uncomment one to try.
 The simulator's log line then reads `published N (incl. D duplicates), acked N`, and the
 ingest logs `0 rows inserted` for each duplicate: the primary key absorbs them.
 
@@ -255,6 +258,12 @@ just ingest                            # terminal 1
 just backfill 1                        # terminal 2: "published 5922 (incl. 162 duplicates)"
 just psql -c "select count(*) from reading"   # still 12960: one row per signal per uplink
 ```
+
+Late uplinks land in `reading` at their `measured_at`, so rows appear in the past: the
+late-data case that rollups have to handle. In `just sim`, held-back readings wait in
+memory and are discarded (with a log line) on Ctrl-C; a device removed by hot reload
+still sends the readings it holds. In `just backfill`, readings due after the end of the
+backfill are sent at the end with a shorter delay.
 
 ## Quick start
 

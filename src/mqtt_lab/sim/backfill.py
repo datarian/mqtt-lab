@@ -11,7 +11,7 @@ import paho.mqtt.client as mqtt
 
 from mqtt_lab.models import UplinkEvent
 from mqtt_lab.sim.config import ApplicationConfig, DeviceConfig, SimConfig, load_config
-from mqtt_lab.sim.faults import duplicate_count, fault_rng
+from mqtt_lab.sim.faults import Pending, duplicate_count, fault_rng, late_delay
 from mqtt_lab.sim.publisher import Publisher, build_uplink, uplink_topic
 from mqtt_lab.sim.values import device_rng, device_values
 
@@ -32,14 +32,37 @@ def _device_events(
     start: datetime,
     end: datetime,
 ) -> Iterator[tuple[datetime, str, UplinkEvent, int]]:
+    """(sent_at, topic, event, copies), ordered by transmission time. Late uplinks are
+    sent `delay` after measurement; those due after `end` are sent at `end`."""
     topic = uplink_topic(application.id, device.dev_eui)
-    t, f_cnt = start, 0
-    while t < end:
-        values = device_values(device, t, rng)
-        event = build_uplink(application, device, f_cnt, t, t, values)
-        yield t, topic, event, duplicate_count(device, faults)
-        t += device.interval
+    pending: list[Pending] = []
+    f_cnt = 0
+
+    def transmit(late: Pending, sent_at: datetime):
+        nonlocal f_cnt
+        event = build_uplink(
+            application, device, f_cnt, late.measured_at, sent_at, late.values
+        )
         f_cnt += 1
+        return sent_at, topic, event, late.copies
+
+    t = start
+    while t < end:
+        while pending and pending[0].release_at <= t:
+            late = heapq.heappop(pending)
+            yield transmit(late, late.release_at)
+        reading = Pending(
+            t, t, device_values(device, t, rng), duplicate_count(device, faults)
+        )
+        if delay := late_delay(device, faults):
+            reading.release_at = t + delay
+            heapq.heappush(pending, reading)
+        else:
+            yield transmit(reading, t)
+        t += device.interval
+    while pending:
+        late = heapq.heappop(pending)
+        yield transmit(late, min(late.release_at, end))
 
 
 def backfill_events(

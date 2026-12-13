@@ -1,9 +1,10 @@
 """Live simulation: per-device schedule, hot reload of the config, run loop."""
 
+import heapq
 import logging
 import random
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import yaml
 from pydantic import ValidationError
 
 from mqtt_lab.sim.config import DeviceConfig, SimConfig, load_config
-from mqtt_lab.sim.faults import duplicate_count, fault_rng
+from mqtt_lab.sim.faults import Pending, duplicate_count, fault_rng, late_delay
 from mqtt_lab.sim.publisher import Publisher, build_uplink, uplink_topic
 from mqtt_lab.sim.values import device_rng, device_values
 
@@ -29,17 +30,21 @@ class DeviceState:
     fault_rng: random.Random
     next_due: datetime
     f_cnt: int = 0
+    pending: list[Pending] = field(default_factory=list)  # heap of late uplinks
+    active: bool = True  # False: removed from config, only sends its pending uplinks
 
 
 def apply_config(
     state: dict[str, DeviceState], config: SimConfig, now: datetime
 ) -> dict[str, DeviceState]:
-    """New devices are due now; kept devices keep counter, generator and schedule."""
+    """New devices are due now; kept devices keep counter, generators, schedule and
+    pending uplinks. Removed devices stay, inactive, until their pending uplinks are sent.
+    """
     new: dict[str, DeviceState] = {}
     for device in config.devices:
         old = state.get(device.dev_eui)
         new[device.dev_eui] = (
-            replace(old, config=device)
+            replace(old, config=device, active=True)
             if old
             else DeviceState(
                 config=device,
@@ -48,11 +53,39 @@ def apply_config(
                 next_due=now,
             )
         )
+    for dev_eui, old in state.items():
+        if dev_eui not in new and old.pending:
+            new[dev_eui] = replace(old, active=False)
     return new
 
 
 def due_devices(state: dict[str, DeviceState], now: datetime) -> list[DeviceState]:
-    return [s for s in state.values() if s.next_due <= now]
+    return [s for s in state.values() if s.active and s.next_due <= now]
+
+
+def next_wakeup(state: dict[str, DeviceState]) -> datetime | None:
+    """Earliest next measurement or late-uplink release."""
+    times = [s.next_due for s in state.values() if s.active]
+    times += [s.pending[0].release_at for s in state.values() if s.pending]
+    return min(times, default=None)
+
+
+def _transmit(
+    publisher: Publisher,
+    config: SimConfig,
+    s: DeviceState,
+    measured_at: datetime,
+    now: datetime,
+    values: dict[str, float],
+    copies: int,
+) -> None:
+    """Send one uplink; the frame counter follows transmission order."""
+    event = build_uplink(
+        config.application, s.config, s.f_cnt, measured_at, now, values
+    )
+    topic = uplink_topic(config.application.id, s.config.dev_eui)
+    publisher.publish(topic, event, copies=copies)
+    s.f_cnt += 1
 
 
 def publish_due(
@@ -61,22 +94,29 @@ def publish_due(
     state: dict[str, DeviceState],
     now: datetime,
 ) -> int:
-    """Publish one uplink per due device, measured at its scheduled time."""
-    due = due_devices(state, now)
-    for s in due:
+    """Send late uplinks that are due, then measure due devices (measured at their
+    scheduled time). Returns the number of uplinks sent."""
+    sent = 0
+    for s in state.values():
+        while s.pending and s.pending[0].release_at <= now:
+            late = heapq.heappop(s.pending)
+            _transmit(
+                publisher, config, s, late.measured_at, now, late.values, late.copies
+            )
+            sent += 1
+    for s in due_devices(state, now):
         values = device_values(s.config, s.next_due, s.rng)
-        event = build_uplink(
-            config.application, s.config, s.f_cnt, s.next_due, now, values
-        )
-        publisher.publish(
-            uplink_topic(config.application.id, s.config.dev_eui),
-            event,
-            copies=duplicate_count(s.config, s.fault_rng),
-        )
-        s.f_cnt += 1
+        copies = duplicate_count(s.config, s.fault_rng)
+        if delay := late_delay(s.config, s.fault_rng):
+            heapq.heappush(
+                s.pending, Pending(s.next_due + delay, s.next_due, values, copies)
+            )
+        else:
+            _transmit(publisher, config, s, s.next_due, now, values, copies)
+            sent += 1
         while s.next_due <= now:  # skip slots missed while we were behind
             s.next_due += s.config.interval
-    return len(due)
+    return sent
 
 
 def maybe_reload(
@@ -132,11 +172,13 @@ def run(config_path: Path) -> None:
             if time.monotonic() - last_stats >= _STATS_EVERY_S:
                 log.info(publisher.summary())
                 last_stats = time.monotonic()
-            now = datetime.now(UTC)
-            waits = [(s.next_due - now).total_seconds() for s in state.values()]
-            time.sleep(max(0.0, min([*waits, _MAX_SLEEP_S])))
+            wake = next_wakeup(state)
+            wait = (wake - datetime.now(UTC)).total_seconds() if wake else _MAX_SLEEP_S
+            time.sleep(max(0.0, min(wait, _MAX_SLEEP_S)))
     except KeyboardInterrupt:
         log.info("stopping")
+        if pending := sum(len(s.pending) for s in state.values()):
+            log.warning("discarding %d late uplinks not yet sent", pending)
     finally:
         log.info(publisher.summary())
         publisher.close()

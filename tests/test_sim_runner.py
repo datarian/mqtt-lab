@@ -7,7 +7,13 @@ import yaml
 
 from mqtt_lab.models import UplinkEvent
 from mqtt_lab.sim.config import SimConfig
-from mqtt_lab.sim.runner import apply_config, due_devices, maybe_reload, publish_due
+from mqtt_lab.sim.runner import (
+    apply_config,
+    due_devices,
+    maybe_reload,
+    next_wakeup,
+    publish_due,
+)
 
 NOW = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
 
@@ -186,3 +192,81 @@ def _values_over(config: SimConfig, steps: int) -> list[dict[str, float]]:
 def test_faults_do_not_change_generated_values():
     with_faults = _config(A, faults={"duplicate": {"p": 0.5, "copies": 1}})
     assert _values_over(with_faults, 20) == _values_over(_config(A), 20)
+
+
+LATE_2M = {"late": {"p": 1.0, "delay": "2m"}}
+
+
+def _run(publisher, config, state, minutes: int) -> None:
+    for i in range(minutes + 1):
+        publish_due(publisher, config, state, NOW + timedelta(minutes=i))  # type: ignore[arg-type]
+
+
+def test_late_uplink_is_held_back_and_released_after_delay():
+    config = _config(A, faults=LATE_2M)
+    state = apply_config({}, config, NOW)
+    publisher = FakePublisher()
+
+    assert publish_due(publisher, config, state, NOW) == 0  # type: ignore[arg-type]
+    assert len(state[A].pending) == 1
+
+    _run(publisher, config, state, minutes=2)
+
+    _, event = publisher.sent[0]
+    assert event.object is not None
+    assert event.object.measured_at == NOW
+    assert event.time == NOW + timedelta(minutes=2)
+
+
+def test_frame_counter_follows_transmission_order():
+    config = _config(A, faults={"late": {"p": 0.5, "delay": "3m"}})
+    config.seed = 3
+    state = apply_config({}, config, NOW)
+    publisher = FakePublisher()
+
+    _run(publisher, config, state, minutes=30)
+
+    f_cnts = [e.f_cnt for _, e in publisher.sent]
+    assert f_cnts == list(range(len(f_cnts)))
+    measured = [e.object.measured_at for _, e in publisher.sent if e.object]
+    assert measured != sorted(measured)  # some readings did arrive out of order
+
+
+def test_values_by_measurement_time_unchanged_by_late_fault():
+    def by_measured(config):
+        state = apply_config({}, config, NOW)
+        publisher = FakePublisher()
+        _run(publisher, config, state, minutes=30)
+        return {
+            e.object.measured_at: e.object.values for _, e in publisher.sent if e.object
+        }
+
+    late = by_measured(_config(A, faults={"late": {"p": 0.5, "delay": "3m"}}))
+    plain = by_measured(_config(A))
+    assert late and all(plain[t] == v for t, v in late.items())
+
+
+def test_removed_device_still_releases_pending_uplinks():
+    config = _config(A, B, faults=LATE_2M)
+    state = apply_config({}, config, NOW)
+    publisher = FakePublisher()
+    publish_due(publisher, config, state, NOW)  # type: ignore[arg-type]
+
+    config = _config(B, faults=LATE_2M)
+    state = apply_config(state, config, NOW + timedelta(seconds=30))
+    assert not state[A].active
+
+    publish_due(publisher, config, state, NOW + timedelta(minutes=2))  # type: ignore[arg-type]
+
+    sent_by_a = [e for _, e in publisher.sent if e.device_info.dev_eui == A]
+    assert len(sent_by_a) == 1  # the pending one; no new measurements
+    assert state[A].pending == []
+    assert A not in apply_config(state, config, NOW + timedelta(minutes=3))
+
+
+def test_next_wakeup_considers_pending_releases():
+    config = _config(A, faults={"late": {"p": 1.0, "delay": "30s"}})
+    state = apply_config({}, config, NOW)
+    publish_due(FakePublisher(), config, state, NOW)  # type: ignore[arg-type]
+    # next measurement at +60s, pending release at +30s
+    assert next_wakeup(state) == NOW + timedelta(seconds=30)
