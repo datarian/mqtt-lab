@@ -48,10 +48,17 @@ backfill days='14' config='sim.yaml':
 sync-sensors file='sensors.yaml':
     uv run mqtt-lab-admin sync-sensors --file {{file}}
 
-# Re-evaluate spike flags from a time on, e.g. `just recheck-spikes 2026-12-01` or
-# `just recheck-spikes 2026-12-01 limmat-zurich/temperature` (unknown sensor: all sensors)
+# Re-evaluate spike flags from a time on, then refresh the rollups from there, e.g.
+# `just recheck-spikes 2026-12-01` or `just recheck-spikes 2026-12-01 limmat-zurich/temperature`
+# (unknown sensor: all sensors)
 recheck-spikes since sensor='':
     docker compose exec db psql -U postgres -c "select spike_check('{{since}}', 'infinity', (select id from sensor where site || '/' || signal = nullif('{{sensor}}', ''))) as flags_changed"
+    just refresh-rollups '{{since}}'
+
+# Refresh both rollups from a time on (changes older than their 1-day policy window),
+# e.g. `just refresh-rollups 2026-12-01`; `-infinity` refreshes everything
+refresh-rollups since:
+    docker compose exec db psql -U postgres -c "call refresh_continuous_aggregate('reading_5m', '{{since}}'::timestamptz, null)" -c "call refresh_continuous_aggregate('reading_1h', '{{since}}'::timestamptz, null)"
 
 # Show TimescaleDB background jobs (e.g. the spike check) and their last runs
 jobs:
