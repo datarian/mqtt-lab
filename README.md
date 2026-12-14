@@ -284,7 +284,8 @@ Backfilled readings are older than the windows of the spike job (6 h) and the fl
 job (8 h), so they get no `spike` or `flatline` bits on their own, and the rollups'
 policy covers only the last day. Once the ingest has caught up, run
 `just recheck <backfill start>`: it rechecks spikes and flatlines and refreshes the
-[rollups](#rollups).
+[rollups](#rollups). After `just backfill 14`, `just recheck 15d` covers it (14d counts
+back from the recheck, which runs a little after the backfill started).
 
 ```mermaid
 sequenceDiagram
@@ -535,6 +536,7 @@ next run. For readings that arrive later than that, including everything a
 ```sh
 just jobs                                           # job status, last run, failures
 just recheck 2026-12-01                             # spike and flatline, all sensors from a time on
+just recheck 14d                                    # ... from 14 days before now (also 2h, 30m, '3 days')
 just recheck 2026-12-01 limmat-zurich/temperature   # one sensor (an unknown name rechecks all)
 just psql -c "select alter_job(job_id, config => '{\"lookback\": \"1 day\"}')
   from timescaledb_information.jobs where proc_name = 'spike_job'"   # widen the window
@@ -850,8 +852,8 @@ Run `just` to list all recipes:
 | `just sim [config]` | run the sensor simulator (default `sim.yaml`; edits apply live) |
 | `just backfill [days] [config]` | publish N days (default 14) of simulated history |
 | `just sync-sensors [file]` | write sensor metadata from `sensors.yaml` (or another file) to the DB |
-| `just recheck <since> [site/signal]` | re-evaluate spike and flatline flags from a time on (data later than the jobs' windows, backfills), then refresh the rollups |
-| `just refresh-rollups <since>` | refresh both rollups from a time on (changes older than their 1-day window) |
+| `just recheck <since> [site/signal]` | re-evaluate spike and flatline flags from a time on (data later than the jobs' windows, backfills), then refresh the rollups; `<since>` is a timestamp (`2026-12-01`, `-infinity`) or a span back from now (`14d`, `2h`) |
+| `just refresh-rollups <since>` | refresh both rollups from a time on (changes older than their 1-day window); `<since>` as for `recheck` |
 | `just jobs` | TimescaleDB background jobs (spike and flatline checks, rollup refresh policies) and their last runs |
 | `just ingest` | run the ingest service (MQTT → TimescaleDB) |
 | `just metrics` | run the metrics bridge (`$SYS` and client counters → `metric` table) |
