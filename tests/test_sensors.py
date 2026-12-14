@@ -211,6 +211,8 @@ class FakeCursor:
             self.rowcount = self.conn.recheck_rowcount
         elif query.startswith("SELECT spike_check"):
             self.result = [(self.conn.spike_count,)]
+        elif query.startswith("SELECT flatline_check"):
+            self.result = [(self.conn.flatline_count,)]
 
     def executemany(self, query: str, params_seq: list[tuple]) -> None:
         for params in params_seq:
@@ -230,11 +232,13 @@ class FakeConn:
         periods: dict[int, list[PeriodRow]] | None = None,
         recheck_rowcount: int = 0,
         spike_count: int = 0,
+        flatline_count: int = 0,
     ) -> None:
         self.sensors = {key: i for i, key in enumerate(sensors, start=1)}
         self.periods = periods or {}
         self.recheck_rowcount = recheck_rowcount
         self.spike_count = spike_count
+        self.flatline_count = flatline_count
         self.statements: list[tuple[str, tuple | dict]] = []
         self.in_transaction = False
 
@@ -251,7 +255,7 @@ class FakeConn:
 
 
 def _kinds(conn: FakeConn) -> list[str]:
-    """Statement kinds in order, e.g. ['upsert', 'periods', 'insert', 'recheck', 'spike', 'list']."""
+    """Statement kinds in order, e.g. ['upsert', 'periods', 'insert', 'recheck', 'spike', 'flatline', 'list']."""
     kinds = {
         "INSERT INTO sensor (": "upsert",
         "SELECT lower(period)": "periods",
@@ -259,6 +263,7 @@ def _kinds(conn: FakeConn) -> list[str]:
         "INSERT INTO sensor_config": "insert",
         "UPDATE reading": "recheck",
         "SELECT spike_check": "spike",
+        "SELECT flatline_check": "flatline",
         "SELECT site, signal": "list",
         "CALL refresh_continuous_aggregate": "refresh",
     }
@@ -278,7 +283,7 @@ def _file(*sensors: dict) -> SensorsFile:
 
 
 def test_first_sync_appends_periods_and_rechecks_all_readings():
-    conn = FakeConn(recheck_rowcount=5, spike_count=2)
+    conn = FakeConn(recheck_rowcount=5, spike_count=2, flatline_count=3)
     sensors = _file(
         _sensor(_config(valid_max=40), _config(valid_from=T1, valid_max=35))
     )
@@ -292,6 +297,7 @@ def test_first_sync_appends_periods_and_rechecks_all_readings():
         "insert",
         "recheck",
         "spike",
+        "flatline",
         "list",
         "refresh",
         "refresh",
@@ -307,11 +313,11 @@ def test_first_sync_appends_periods_and_rechecks_all_readings():
     rechecks = [
         p
         for q, p in conn.statements
-        if q.startswith(("UPDATE reading", "SELECT spike"))
+        if q.startswith(("UPDATE reading", "SELECT spike", "SELECT flatline"))
     ]
-    assert rechecks == [{"sensor_id": 1, "since": None}] * 2
+    assert rechecks == [{"sensor_id": 1, "since": None}] * 3
     assert result == SyncResult(
-        sensors=1, new=1, appended=2, flags_changed=7, not_in_file=[]
+        sensors=1, new=1, appended=2, flags_changed=10, not_in_file=[]
     )
 
 
@@ -334,6 +340,7 @@ def test_new_period_closes_the_open_one_then_rechecks_from_its_start():
         periods={1: stored},
         recheck_rowcount=3,
         spike_count=1,
+        flatline_count=2,
     )
 
     result = sync_sensors(
@@ -347,6 +354,7 @@ def test_new_period_closes_the_open_one_then_rechecks_from_its_start():
         "insert",
         "recheck",
         "spike",
+        "flatline",
         "list",
         "refresh",
         "refresh",
@@ -357,10 +365,10 @@ def test_new_period_closes_the_open_one_then_rechecks_from_its_start():
     rechecks = [
         p
         for q, p in conn.statements
-        if q.startswith(("UPDATE reading", "SELECT spike"))
+        if q.startswith(("UPDATE reading", "SELECT spike", "SELECT flatline"))
     ]
-    assert rechecks == [{"sensor_id": 1, "since": T1}] * 2
-    assert (result.appended, result.flags_changed) == (1, 4)
+    assert rechecks == [{"sensor_id": 1, "since": T1}] * 3
+    assert (result.appended, result.flags_changed) == (1, 6)
 
 
 def test_rollups_are_refreshed_once_from_the_earliest_recheck():
@@ -420,7 +428,8 @@ def test_sync_result_summary():
     assert SyncResult(1, 0, 0, 0, []).summary().endswith("not in file: none")
 
 
-def test_refreshes_start_at_the_full_hour():
+def test_refreshes_start_at_the_full_hour_before_the_flatline_reach():
+    # flatline windows after the recheck start reach back up to flatline_reach();
     # refresh_continuous_aggregate skips buckets only partly inside its window
     stored = period_rows(SensorEntry.model_validate(_sensor()))
     conn = FakeConn(sensors=[("s", "temperature")], periods={1: stored})
@@ -429,4 +438,7 @@ def test_refreshes_start_at_the_full_hour():
 
     refresh_calls = [q for q, _ in conn.statements if q.startswith("CALL")]
     assert len(refresh_calls) == 2
-    assert all("time_bucket('1 hour', %s::timestamptz)" in q for q in refresh_calls)
+    assert all(
+        "time_bucket('1 hour', %s::timestamptz - flatline_reach())" in q
+        for q in refresh_calls
+    )

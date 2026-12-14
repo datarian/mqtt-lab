@@ -214,15 +214,24 @@ _SPIKE_RECHECK = (
     "SELECT spike_check(coalesce(%(since)s, '-infinity'::timestamptz), "
     "'infinity', %(sensor_id)s)"
 )
+# Flatline bits (8) depend on the window thresholds too. flatline_check() also
+# rechecks readings up to flatline_reach() before `since`: windows after it reach back.
+# Returns the number of flags changed.
+_FLATLINE_RECHECK = (
+    "SELECT flatline_check(coalesce(%(since)s, '-infinity'::timestamptz), "
+    "'infinity', %(sensor_id)s)"
+)
 # Rollups refresh automatically only inside their 1-day policy window, so after a
-# recheck they are refreshed from its start (NULL = from the beginning), rounded down
-# to the full hour: a refresh recomputes only buckets entirely inside its window.
-# Must run outside a transaction. Once raw retention exists, the rounded start must be
-# capped at the retention cutoff: refreshing over dropped raw data deletes those
-# rollup buckets.
+# recheck they are refreshed from its start (NULL = from the beginning), moved back by
+# flatline_reach() (the flatline recheck reaches back that far) and rounded down to the
+# full hour: a refresh recomputes only buckets entirely inside its window. Must run
+# outside a transaction. Once raw retention exists, the start must be capped at the
+# retention cutoff: refreshing over dropped raw data deletes those rollup buckets.
 _REFRESH_ROLLUPS = (
-    "CALL refresh_continuous_aggregate('reading_5m', time_bucket('1 hour', %s::timestamptz), NULL)",
-    "CALL refresh_continuous_aggregate('reading_1h', time_bucket('1 hour', %s::timestamptz), NULL)",
+    "CALL refresh_continuous_aggregate('reading_5m', "
+    "time_bucket('1 hour', %s::timestamptz - flatline_reach()), NULL)",
+    "CALL refresh_continuous_aggregate('reading_1h', "
+    "time_bucket('1 hour', %s::timestamptz - flatline_reach()), NULL)",
 )
 
 
@@ -262,10 +271,11 @@ def sync_sensors(conn: psycopg.Connection, sensors: SensorsFile) -> SyncResult:
                 params = {"sensor_id": sensor_id, "since": plan.recheck_from}
                 cur.execute(_RECHECK, params)
                 flags_changed += cur.rowcount
-                cur.execute(_SPIKE_RECHECK, params)
-                spikes = cur.fetchone()
-                assert spikes is not None  # SELECT always yields one row
-                flags_changed += spikes[0]
+                for check in (_SPIKE_RECHECK, _FLATLINE_RECHECK):
+                    cur.execute(check, params)
+                    row = cur.fetchone()
+                    assert row is not None  # SELECT always yields one row
+                    flags_changed += row[0]
                 recheck_starts.append(plan.recheck_from)
         cur.execute("SELECT site, signal FROM sensor ORDER BY site, signal")
         listed = {(s.site, s.signal) for s in sensors.sensors}
