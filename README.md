@@ -338,14 +338,12 @@ still sends the readings it holds. In `just backfill`, readings due after the en
 backfill are sent at the end with a shorter delay.
 
 Outages show up as gaps longer than the device's interval. Readings already held back by
-`late` are still sent during an outage (a simplification). Find the gaps with:
+`late` are still sent during an outage (a simplification). Find them with the
+[gap view](#gap-detection):
 
 ```sh
-just psql -c "select prev as gap_start, time as gap_end, time - prev as length
-  from (select r.time, lag(r.time) over (order by r.time) as prev
-        from reading r join sensor s on s.id = r.sensor_id
-        where s.site = 'greifensee' and s.signal = 'temperature') g
-  where time - prev > interval '30 seconds'"
+just psql -c "select g.* from reading_gap g join sensor s on s.id = g.sensor_id
+  where s.site = 'greifensee' and s.signal = 'temperature' order by gap_start"
 ```
 
 ## Sensor metadata
@@ -470,7 +468,8 @@ Each reading has a `flag` bitmask; `value` is never changed. A reading with
 | 3 | 8 | `flatline` | the reading lies in a stretch whose values stayed within `flatline_tolerance` for at least `flatline_window` (see [Flatline check](#flatline-check)) |
 
 A period that leaves `valid_min`/`valid_max` empty switches the range check off for
-that sensor: no bit. The gap check will take the next bit.
+that sensor: no bit. The next windowed check takes the next bit; gaps get none (a gap
+belongs to no reading, see [Gap detection](#gap-detection)).
 
 The bits are computed in the database by one function, `config_flags(sensor_id, time,
 value)`, which the ingest's insert calls for every reading (so replays get flags too).
@@ -566,6 +565,48 @@ Older late data and backfills: `just recheck <since>` (see [Spike check](#spike-
 just psql -c "select s.site, s.signal, min(r.time), max(r.time), count(*)
   from reading r join sensor s on s.id = r.sensor_id where r.flag & 8 <> 0
   group by 1, 2 order by 1, 2"
+```
+
+### Gap detection
+
+A gap is a stretch in which a sensor sent fewer readings than `expected_interval` asks
+for. The view `reading_gap` lists them, computed on every query (no job, no flag bit),
+so late data closes or splits gaps as soon as it arrives.
+
+| column | meaning |
+|---|---|
+| `sensor_id` | the sensor |
+| `gap_start` | last reading before the gap |
+| `gap_end` | first reading after the gap; `now()` while the gap is open |
+| `open` | the sensor is still silent |
+| `missed` | expected readings that did not arrive |
+
+- **Closed gap:** two consecutive readings of a sensor more than 1.5 intervals apart,
+  with the interval of the period covering the earlier reading. A 10-minute pause at a
+  1-minute interval has `missed = 9`.
+- **Open gap:** the sensor's latest reading is more than 1.5 intervals old and a period
+  covers now (a retired sensor has none). `gap_end` is `now()`, so a filter on
+  `gap_end` keeps it.
+- Flags don't matter: a flagged reading still ends a gap. Sensors without
+  `expected_interval`, readings outside every period, and the time before a sensor's
+  first reading are not judged. A reading that arrives after retirement anyway (flagged
+  `no_config`) shows the pause before it as a closed gap.
+
+Filter on `gap_end`: that filter reaches the index on `reading` and skips old chunks.
+Once raw data has a retention period, gaps older than it disappear with it.
+
+```sh
+# gaps that ended in the last day, per sensor
+just psql -c "select s.site, s.signal, g.gap_start, g.gap_end, g.open, g.missed
+  from reading_gap g join sensor s on s.id = g.sensor_id
+  where g.gap_end > now() - interval '1 day' order by 1, 2, 3"
+# sensors silent right now
+just psql -c "select s.site, s.signal, g.gap_start as last_reading, g.missed
+  from reading_gap g join sensor s on s.id = g.sensor_id where g.open"
+# missed readings per sensor in a range
+just psql -c "select s.site, s.signal, count(*) as gaps, sum(g.missed) as missed
+  from reading_gap g join sensor s on s.id = g.sensor_id
+  where g.gap_end > '2026-12-12' and g.gap_end <= '2026-12-14' group by 1, 2 order by 1, 2"
 ```
 
 ## Rollups
@@ -702,8 +743,9 @@ http://localhost:3000/d/sensor-readings, default range 24 h, refresh 30 s, filte
   *Flagged readings*. Spikes are drawn from raw readings at every zoom level.
 - **Completeness** counts all readings, flagged ones too (it is about arrival), and leaves
   out the current, incomplete bucket. Its bucket is Grafana's interval (at most 100 per
-  range, so the status history stays readable), at least 5 min or 1 h. It stands in for
-  the gap check until that exists.
+  range, so the status history stays readable), at least 5 min or 1 h. It shows arrival
+  per bucket; the individual gaps are in the view `reading_gap` (see
+  [Gap detection](#gap-detection)).
 - **Spikes** come from a second query (refId B, named `<site> spike`); the *Partition by
   values* transformation that splits readings into one series per site applies to query
   A only, because it keeps just one query's data.

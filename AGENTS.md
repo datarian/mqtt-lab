@@ -39,7 +39,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage`, `out_of_range`, `spike`, `flatline`; counters on `lab/stats/sim` / `lab/stats/backfill` |
 | ChirpStack v4 | — | missing |
 | Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; `reading.sensor_id` references `sensor` |
-| Data-quality checks | `config_flags()`, `spike_check()` + `spike_job`, `flatline_check()` + `flatline_job` (migrations), `subscriber.py` | out-of-range and no-config bits set on insert; spike bit by a TimescaleDB job (every minute, 6 h window); flatline bit by a job (every 5 minutes, 8 h window); gap, drift missing |
+| Data-quality checks | `config_flags()`, `spike_check()` + `spike_job`, `flatline_check()` + `flatline_job`, view `reading_gap` (migrations), `subscriber.py` | out-of-range and no-config bits set on insert; spike bit by a TimescaleDB job (every minute, 6 h window); flatline bit by a job (every 5 minutes, 8 h window); gaps listed by the view (closed and open); drift missing |
 | Rollups / retention | `reading_5m`, `reading_1h` (migrations), `just refresh-rollups` | continuous aggregates (clean-only avg/min/max, flag counts), real-time, 1-day refresh policies; retention missing |
 | Broker metrics | `src/mqtt_lab/metrics.py`, `just metrics`, `metric` table | numeric `$SYS/broker/#` values and `lab/stats/+` client counters stored; sim, backfill and ingest publish their counters; dashboard "Broker and clients" |
 
@@ -161,6 +161,8 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
 - The flatline bit comes from `flatline_check()` only (the `flatline_job` TimescaleDB
   job, the sensor sync's recheck, `just recheck`). It rechecks from
   `from − flatline_reach()`, and refreshes after a recheck start that much earlier.
+- Gaps come from the view `reading_gap` only (computed on read, no flag bit). Filter it
+  on `gap_end`, which reaches the `reading` index and chunk exclusion.
 - Rollups (`reading_5m`, `reading_1h`) aggregate clean readings only (`flag = 0`) plus
   per-bit flag counts. Anything that changes flags or inserts data older than one day
   must refresh them (`refresh_continuous_aggregate`, outside a transaction): the sensor
@@ -209,7 +211,7 @@ Exact duplicates are dropped.
 | Out-of-range | per-sensor min/max (metadata) | per message, can run at ingest |
 | Spike | previous value(s), max rate of change | out and back vs. `max_rate`; scheduled SQL job (`spike_check()`) |
 | Flatline | window ending at each reading, tolerance, expected interval | whole stuck stretch; scheduled SQL job (`flatline_check()`) |
-| Gap | expected reporting interval (metadata) | windowed; `time_bucket_gapfill` |
+| Gap | previous reading, expected interval | view `reading_gap` (closed and open gaps, `missed`), computed on read; no flag bit |
 | Drift | reference / co-located sensor or calibration events | correction stored as time-varying offset, applied on read |
 
 Threshold semantics (in `sensor_config`, from `sensors.yaml`): `max_rate` is
@@ -349,7 +351,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [x] Recheck flags when sensor periods change; append-only periods
 - [x] Spike check (TimescaleDB job `spike_job`, `just recheck`)
 - [x] Flatline check (TimescaleDB job `flatline_job`, `just recheck`; whole stuck stretch)
-- [ ] Gap detection (view or job based on expected interval)
+- [x] Gap detection (view `reading_gap`)
 - [ ] Drift strategy: reference comparison + stored offset correction, applied on read
 
 ### TimescaleDB lifecycle
