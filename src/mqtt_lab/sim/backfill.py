@@ -11,7 +11,13 @@ import paho.mqtt.client as mqtt
 
 from mqtt_lab.models import UplinkEvent
 from mqtt_lab.sim.config import ApplicationConfig, DeviceConfig, SimConfig, load_config
-from mqtt_lab.sim.faults import Pending, fault_rng, lost_uses_fcnt, plan_reading
+from mqtt_lab.sim.faults import (
+    FaultState,
+    Pending,
+    fault_rng,
+    lost_uses_fcnt,
+    plan_reading,
+)
 from mqtt_lab.sim.publisher import Publisher, build_uplink, uplink_topic
 from mqtt_lab.sim.values import device_rng
 
@@ -46,12 +52,12 @@ def _device_events(
         f_cnt += 1
         return sent_at, topic, event, late.copies
 
-    t, outage_until = start, None
+    t, state = start, FaultState()
     while t < end:
         while pending and pending[0].release_at <= t:
             late = heapq.heappop(pending)
             yield transmit(late, late.release_at)
-        reading, outage_until = plan_reading(device, t, rng, faults, outage_until)
+        reading = plan_reading(device, t, rng, faults, state)
         if reading is None:  # lost in an outage
             if lost_uses_fcnt(device):
                 f_cnt += 1

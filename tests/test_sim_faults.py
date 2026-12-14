@@ -7,6 +7,7 @@ from mqtt_lab.sim.config import DeviceConfig, OutOfRangeFault, SignalConfig, Spi
 from datetime import UTC, datetime
 
 from mqtt_lab.sim.faults import (
+    FaultState,
     apply_value_faults,
     duplicate_count,
     fault_rng,
@@ -125,38 +126,39 @@ def test_invalid_outage_fault_is_rejected(outage):
 
 
 def test_plan_reading_without_faults_is_on_time():
-    reading, until = plan_reading(
-        _device(), T0, device_rng(1, "d"), fault_rng(1, "d"), None
-    )
+    state = FaultState()
+    reading = plan_reading(_device(), T0, device_rng(1, "d"), fault_rng(1, "d"), state)
     assert reading is not None
     assert (reading.release_at, reading.measured_at, reading.copies) == (T0, T0, 0)
-    assert until is None
+    assert state.outage_until is None
 
 
 def test_outage_starts_with_this_reading():
     device = _device({"outage": {"p": 1.0, "duration": "5m"}})
-    reading, until = plan_reading(
-        device, T0, device_rng(1, "d"), fault_rng(1, "d"), None
-    )
+    state = FaultState()
+    reading = plan_reading(device, T0, device_rng(1, "d"), fault_rng(1, "d"), state)
     assert reading is None
-    assert until == T0 + timedelta(minutes=5)
+    assert state.outage_until == T0 + timedelta(minutes=5)
 
 
 def test_readings_inside_the_window_are_lost_and_after_it_resume():
     device = _device({"outage": {"p": 0.0, "duration": "5m"}})
     until = T0 + timedelta(minutes=5)
+    state = FaultState(outage_until=until)
     rng, faults = device_rng(1, "d"), fault_rng(1, "d")
 
-    inside, still = plan_reading(device, T0 + timedelta(minutes=4), rng, faults, until)
-    assert inside is None and still == until
+    inside = plan_reading(device, T0 + timedelta(minutes=4), rng, faults, state)
+    assert inside is None and state.outage_until == until
 
-    after, cleared = plan_reading(device, until, rng, faults, until)
-    assert after is not None and cleared is None
+    after = plan_reading(device, until, rng, faults, state)
+    assert after is not None and state.outage_until is None
 
 
 def test_late_reading_gets_release_time_after_delay():
     device = _device({"late": {"p": 1.0, "delay": "2m"}})
-    reading, _ = plan_reading(device, T0, device_rng(1, "d"), fault_rng(1, "d"), None)
+    reading = plan_reading(
+        device, T0, device_rng(1, "d"), fault_rng(1, "d"), FaultState()
+    )
     assert reading is not None
     assert reading.release_at == T0 + timedelta(minutes=2)
 
@@ -180,7 +182,9 @@ def _two_signals(temperature_faults: dict | None = None) -> DeviceConfig:
 
 
 def _values(device: DeviceConfig) -> dict[str, float]:
-    reading, _ = plan_reading(device, T0, device_rng(1, "d"), fault_rng(1, "d"), None)
+    reading = plan_reading(
+        device, T0, device_rng(1, "d"), fault_rng(1, "d"), FaultState()
+    )
     assert reading is not None
     return reading.values
 
@@ -240,7 +244,9 @@ def test_lost_readings_draw_no_value_faults():
     device = _two_signals({"out_of_range": {"p": 1.0, "value": -999}})
     faults = fault_rng(1, "d")
     until = T0 + timedelta(minutes=5)
-    reading, _ = plan_reading(device, T0, device_rng(1, "d"), faults, until)
+    reading = plan_reading(
+        device, T0, device_rng(1, "d"), faults, FaultState(outage_until=until)
+    )
     assert reading is None
     assert faults.random() == fault_rng(1, "d").random()
 
@@ -288,8 +294,10 @@ def test_spike_goes_both_ways():
     upward = set()
     for i in range(20):
         t = T0 + timedelta(minutes=i)
-        clean, _ = plan_reading(clean_device, t, clean_rng, fault_rng(1, "x"), None)
-        spiky, _ = plan_reading(spiky_device, t, spiky_rng, faults, None)
+        clean = plan_reading(
+            clean_device, t, clean_rng, fault_rng(1, "x"), FaultState()
+        )
+        spiky = plan_reading(spiky_device, t, spiky_rng, faults, FaultState())
         assert clean is not None and spiky is not None
         upward.add(spiky.values["temperature"] > clean.values["temperature"])
     assert upward == {True, False}

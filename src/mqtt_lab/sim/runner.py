@@ -12,7 +12,13 @@ import yaml
 from pydantic import ValidationError
 
 from mqtt_lab.sim.config import DeviceConfig, SimConfig, load_config
-from mqtt_lab.sim.faults import Pending, fault_rng, lost_uses_fcnt, plan_reading
+from mqtt_lab.sim.faults import (
+    FaultState,
+    Pending,
+    fault_rng,
+    lost_uses_fcnt,
+    plan_reading,
+)
 from mqtt_lab.sim.publisher import Publisher, build_uplink, uplink_topic
 from mqtt_lab.sim.values import device_rng
 
@@ -31,7 +37,7 @@ class DeviceState:
     next_due: datetime
     f_cnt: int = 0
     pending: list[Pending] = field(default_factory=list)  # heap of late uplinks
-    outage_until: datetime | None = None
+    fault_state: FaultState = field(default_factory=FaultState)
     active: bool = True  # False: removed from config, only sends its pending uplinks
 
 
@@ -106,9 +112,7 @@ def publish_due(
             )
             sent += 1
     for s in due_devices(state, now):
-        reading, s.outage_until = plan_reading(
-            s.config, s.next_due, s.rng, s.fault_rng, s.outage_until
-        )
+        reading = plan_reading(s.config, s.next_due, s.rng, s.fault_rng, s.fault_state)
         if reading is None:  # lost in an outage
             if lost_uses_fcnt(s.config):
                 s.f_cnt += 1

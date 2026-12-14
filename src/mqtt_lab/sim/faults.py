@@ -21,6 +21,15 @@ class Pending:
     copies: int = field(compare=False)
 
 
+@dataclass
+class FaultState:
+    """Fault state of one device that lasts across readings."""
+
+    outage_until: datetime | None = None
+    # frozen signals (flatline fault): name -> (until, value)
+    frozen: dict[str, tuple[datetime, float]] = field(default_factory=dict)
+
+
 def fault_rng(seed: int | None, dev_eui: str) -> random.Random:
     """Separate from the value generator, so toggling faults doesn't change values."""
     return (
@@ -73,22 +82,29 @@ def plan_reading(
     t: datetime,
     rng: random.Random,
     faults: random.Random,
-    outage_until: datetime | None,
-) -> tuple[Pending | None, datetime | None]:
-    """Values and fault decisions for the reading scheduled at `t`.
+    state: FaultState,
+) -> Pending | None:
+    """Values and fault decisions for the reading scheduled at `t`; updates `state`.
 
-    Returns the reading (None if lost in an outage) and the updated outage end.
-    Values are drawn even for lost readings, so faults never shift other values.
+    Returns None if the reading is lost in an outage. Values are drawn even for lost
+    readings, so faults never shift other values.
     """
     values = device_values(device, t, rng)
-    if outage_until is not None and t < outage_until:
-        return None, outage_until
+    if state.outage_until is not None and t < state.outage_until:
+        return None
+    state.outage_until = None
     outage = device.faults.outage
     if outage is not None and faults.random() < outage.p:
-        until = t + outage.duration
-        log.info("%s: outage (%s) from %s until %s", device.name, outage.mode, t, until)
-        return None, until
+        state.outage_until = t + outage.duration
+        log.info(
+            "%s: outage (%s) from %s until %s",
+            device.name,
+            outage.mode,
+            t,
+            state.outage_until,
+        )
+        return None
     apply_value_faults(device, values, faults)
     copies = duplicate_count(device, faults)
     delay = late_delay(device, faults)
-    return Pending(t + delay if delay else t, t, values, copies), None
+    return Pending(t + delay if delay else t, t, values, copies)
