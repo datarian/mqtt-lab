@@ -580,10 +580,7 @@ time ranges instead of the raw table.
 | `n` | all readings in the bucket |
 | `n_clean` | readings with `flag = 0` |
 | `avg`, `min`, `max` | over the clean readings only, so a `-999` or a spike can't distort them |
-| `n_out_of_range`, `n_no_config`, `n_spike` | readings with that flag bit (a reading can have several) |
-
-`flatline` has no count column yet. Flatlined readings already leave `n_clean` and
-`avg`/`min`/`max`, since those use `flag = 0`.
+| `n_out_of_range`, `n_no_config`, `n_spike`, `n_flatline` | readings with that flag bit (a reading can have several) |
 
 Both use real-time aggregation: buckets newer than the last refresh are computed from
 `reading` on the fly, so the newest data is always included. A refresh policy
@@ -622,7 +619,8 @@ would delete those rollup rows.
 
 ```sh
 # hourly clean average and flag counts of one sensor
-just psql -c "select bucket, n, n_clean, round(avg::numeric, 2) as avg, n_out_of_range, n_spike
+just psql -c "select bucket, n, n_clean, round(avg::numeric, 2) as avg, n_out_of_range, n_spike,
+  n_flatline
   from reading_1h r join sensor s on s.id = r.sensor_id
   where (s.site, s.signal) = ('limmat-zurich', 'temperature') order by bucket desc limit 24"
 ```
@@ -689,7 +687,7 @@ http://localhost:3000/d/sensor-readings, default range 24 h, refresh 30 s, filte
 | Panel | Shows |
 |---|---|
 | one per signal | clean readings, one line per site; red points: spike-flagged readings |
-| Flagged readings | readings per bucket with `out_of_range`, `spike`, `no_config` set (stacked) |
+| Flagged readings | readings per bucket with `out_of_range`, `spike`, `flatline`, `no_config` set (stacked) |
 | Completeness | readings received vs. expected (`expected_interval`) per bucket and sensor, in % |
 | Latest reading per sensor | time, value, flag, age; `intervals late` = age / `expected_interval` (orange ≥ 2, red ≥ 5) |
 | Dead letters | count of the last 24 h, latest 10 |
