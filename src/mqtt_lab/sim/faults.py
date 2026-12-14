@@ -62,13 +62,38 @@ def lost_uses_fcnt(device: DeviceConfig) -> bool:
 
 
 def apply_value_faults(
-    device: DeviceConfig, values: dict[str, float], rng: random.Random
+    device: DeviceConfig,
+    t: datetime,
+    values: dict[str, float],
+    rng: random.Random,
+    frozen: dict[str, tuple[datetime, float]],
 ) -> None:
-    """Apply per-signal value faults: spike, then out_of_range (which wins).
+    """Apply per-signal value faults: flatline, else spike, then out_of_range (which wins).
 
-    Draws only for configured faults, so signals without value faults draw nothing.
+    A frozen signal reports its frozen value until the freeze ends, with no other value
+    faults; the reading that starts a freeze keeps its normal value. Draws only for
+    configured faults of signals that are not frozen.
     """
     for name, signal in device.signals.items():
+        if name in frozen:
+            until, value = frozen[name]
+            if t < until:
+                values[name] = value
+                continue
+            del frozen[name]
+        flatline = signal.faults.flatline
+        if flatline is not None and rng.random() < flatline.p:
+            until = t + flatline.duration
+            frozen[name] = (until, values[name])
+            log.info(
+                "%s/%s: flatline at %s from %s until %s",
+                device.name,
+                name,
+                values[name],
+                t,
+                until,
+            )
+            continue
         spike, out_of_range = signal.faults.spike, signal.faults.out_of_range
         if spike is not None and rng.random() < spike.p:
             sign = -1 if rng.random() < 0.5 else 1
@@ -104,7 +129,7 @@ def plan_reading(
             state.outage_until,
         )
         return None
-    apply_value_faults(device, values, faults)
+    apply_value_faults(device, t, values, faults, state.frozen)
     copies = duplicate_count(device, faults)
     delay = late_delay(device, faults)
     return Pending(t + delay if delay else t, t, values, copies)

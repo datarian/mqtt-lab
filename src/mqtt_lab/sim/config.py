@@ -51,9 +51,17 @@ class SpikeFault(_Strict):
     magnitude: float = Field(gt=0)  # in the signal's unit
 
 
+class FlatlineFault(_Strict):
+    """With probability `p`, the signal freezes at its current value for `duration`."""
+
+    p: float = Field(ge=0, le=1)
+    duration: Duration
+
+
 class ValueFaults(_Strict):
     spike: SpikeFault | None = None
     out_of_range: OutOfRangeFault | None = None
+    flatline: FlatlineFault | None = None
 
 
 class SignalConfig(_Strict):

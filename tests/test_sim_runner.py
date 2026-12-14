@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 
 from mqtt_lab.models import UplinkEvent
+from mqtt_lab.sim.backfill import backfill_events
 from mqtt_lab.sim.config import SimConfig
 from mqtt_lab.sim.runner import (
     apply_config,
@@ -307,3 +308,25 @@ def test_values_by_measurement_time_unchanged_by_outages():
     plain = by_measured(_config(A))
     assert 0 < len(with_outages) < len(plain)
     assert all(plain[t] == v for t, v in with_outages.items())
+
+
+def test_live_run_and_backfill_freeze_alike():
+    raw = _raw(A)
+    raw["devices"][0]["signals"]["temperature"]["faults"] = {
+        "flatline": {"p": 0.2, "duration": "5m"}
+    }
+    config = SimConfig.model_validate(raw)
+    state = apply_config({}, config, NOW)
+    publisher = FakePublisher()
+    _run(publisher, config, state, minutes=59)
+    live = {
+        e.object.measured_at: e.object.values for _, e in publisher.sent if e.object
+    }
+    backfill = {
+        e.object.measured_at: e.object.values
+        for _, e, _ in backfill_events(config, NOW, NOW + timedelta(minutes=60))
+        if e.object
+    }
+    assert live == backfill
+    temps = [v["temperature"] for _, v in sorted(live.items())]
+    assert any(a == b for a, b in zip(temps, temps[1:]))  # at least one freeze

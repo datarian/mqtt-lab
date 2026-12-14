@@ -1,9 +1,16 @@
+import logging
 from datetime import timedelta
 
 import pytest
 from pydantic import ValidationError
 
-from mqtt_lab.sim.config import DeviceConfig, OutOfRangeFault, SignalConfig, SpikeFault
+from mqtt_lab.sim.config import (
+    DeviceConfig,
+    FlatlineFault,
+    OutOfRangeFault,
+    SignalConfig,
+    SpikeFault,
+)
 from datetime import UTC, datetime
 
 from mqtt_lab.sim.faults import (
@@ -230,12 +237,16 @@ def test_value_faults_draw_only_when_configured():
     values = {"temperature": 12.0, "conductivity": 350.0}
 
     untouched = fault_rng(1, "d")
-    apply_value_faults(_two_signals(), dict(values), untouched)
+    apply_value_faults(_two_signals(), T0, dict(values), untouched, {})
     assert untouched.random() == fault_rng(1, "d").random()  # nothing drawn
 
     drawn = fault_rng(1, "d")
     apply_value_faults(
-        _two_signals({"out_of_range": {"p": 0.0, "value": -999}}), dict(values), drawn
+        _two_signals({"out_of_range": {"p": 0.0, "value": -999}}),
+        T0,
+        dict(values),
+        drawn,
+        {},
     )
     assert drawn.random() != fault_rng(1, "d").random()  # one draw for temperature
 
@@ -318,9 +329,96 @@ def test_spike_draws_once_plus_once_for_the_sign_when_hit(p, draws):
     values = {"temperature": 12.0, "conductivity": 350.0}
     rng = fault_rng(1, "d")
     apply_value_faults(
-        _two_signals({"spike": {"p": p, "magnitude": 8}}), dict(values), rng
+        _two_signals({"spike": {"p": p, "magnitude": 8}}), T0, dict(values), rng, {}
     )
     expected = fault_rng(1, "d")
     for _ in range(draws):
         expected.random()
     assert rng.random() == expected.random()
+
+
+FLATLINE_5M = {"flatline": {"p": 1.0, "duration": "5m"}}
+
+
+def test_flatline_fault_is_parsed():
+    signal = SignalConfig.model_validate(
+        {"base": 1.0, "faults": {"flatline": {"p": 0.1, "duration": "3h"}}}
+    )
+    assert signal.faults.flatline == FlatlineFault(p=0.1, duration=timedelta(hours=3))
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"p": 1.5, "duration": "3h"},
+        {"p": -0.1, "duration": "3h"},
+        {"p": 0.1},
+        {"p": 0.1, "duration": "0m"},
+        {"p": 0.1, "duration": "3h", "duratio": 1},
+    ],
+)
+def test_invalid_flatline_fault_is_rejected(fault):
+    with pytest.raises(ValidationError):
+        SignalConfig.model_validate({"base": 1.0, "faults": {"flatline": fault}})
+
+
+def _series(
+    device: DeviceConfig, minutes: int, state: FaultState | None = None
+) -> list:
+    """Values of the readings at T0, T0+1m, … (None: lost), one generator pair."""
+    rng, faults = device_rng(1, "d"), fault_rng(1, "d")
+    state = FaultState() if state is None else state
+    readings = [
+        plan_reading(device, T0 + timedelta(minutes=i), rng, faults, state)
+        for i in range(minutes)
+    ]
+    return [r.values if r else None for r in readings]
+
+
+def test_flatline_holds_the_starting_value_for_its_duration():
+    clean = _series(_two_signals(), 7)
+    frozen = _series(_two_signals(FLATLINE_5M), 7)
+    clean_temps = [v["temperature"] for v in clean]
+    temps = [v["temperature"] for v in frozen]
+    assert len(set(clean_temps[:5])) > 1  # the signal does vary
+    assert temps[:5] == [clean_temps[0]] * 5
+    # after 5 min a new freeze starts (p = 1) at that reading's normal value
+    assert temps[5:] == [clean_temps[5]] * 2
+    assert [v["conductivity"] for v in frozen] == [v["conductivity"] for v in clean]
+
+
+def test_no_spike_or_out_of_range_while_frozen():
+    everything = {**FLATLINE_5M, **SPIKE, "out_of_range": {"p": 1.0, "value": -999}}
+    clean = _series(_two_signals(), 5)
+    frozen = _series(_two_signals(everything), 5)
+    assert [v["temperature"] for v in frozen] == [clean[0]["temperature"]] * 5
+
+
+def test_frozen_signal_draws_no_faults():
+    device = _two_signals({**FLATLINE_5M, **SPIKE})
+    frozen = {"temperature": (T0 + timedelta(minutes=5), 7.0)}
+    values = {"temperature": 12.0, "conductivity": 350.0}
+    rng = fault_rng(1, "d")
+    apply_value_faults(device, T0 + timedelta(minutes=1), values, rng, frozen)
+    assert values["temperature"] == 7.0
+    assert rng.random() == fault_rng(1, "d").random()  # nothing drawn
+
+
+def test_freeze_survives_an_outage_and_ends_on_time():
+    state = FaultState(
+        outage_until=T0 + timedelta(minutes=3),
+        frozen={"temperature": (T0 + timedelta(minutes=5), 7.0)},
+    )
+    device = _two_signals({"flatline": {"p": 0.0, "duration": "5m"}})
+    clean = _series(_two_signals(), 7)
+    series = _series(device, 7, state)
+    assert series[:3] == [None] * 3
+    assert [v["temperature"] for v in series[3:5]] == [7.0, 7.0]
+    assert series[5:] == clean[5:]
+    assert state.frozen == {}
+
+
+def test_flatline_start_is_logged(caplog):
+    with caplog.at_level(logging.INFO):
+        _series(_two_signals(FLATLINE_5M), 1)
+    assert "probe/temperature: flatline at" in caplog.text
