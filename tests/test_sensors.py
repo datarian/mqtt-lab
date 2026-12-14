@@ -61,13 +61,18 @@ def test_durations_parse_and_thresholds_are_optional():
     entry = SensorEntry.model_validate(
         _sensor(
             _config(
-                expected_interval="60s", flatline_window="2h", flatline_tolerance=0.01
+                expected_interval="60s",
+                flatline_window="2h",
+                flatline_tolerance=0.01,
+                drift_window="3d",
+                max_drift=0.5,
             )
         )
     )
     config = entry.configs[0]
     assert config.expected_interval == timedelta(seconds=60)
     assert config.flatline_window == timedelta(hours=2)
+    assert config.drift_window == timedelta(days=3)
     assert config.valid_min is None and config.max_rate is None
 
 
@@ -97,6 +102,17 @@ def test_configs_chain_and_retired_at_closes_the_last_period():
             "flatline_window and flatline_tolerance",
         ),
         (_sensor(_config(max_rate=0)), "greater than 0"),
+        (_sensor(_config(drift_window="3d")), "drift_window and max_drift"),
+        (_sensor(_config(max_drift=1)), "drift_window and max_drift"),
+        (
+            _sensor(_config(drift_window="36h", max_drift=1)),
+            "whole number of days, at least 2",
+        ),
+        (
+            _sensor(_config(drift_window="1d", max_drift=1)),
+            "whole number of days, at least 2",
+        ),
+        (_sensor(_config(drift_window="3d", max_drift=0)), "greater than 0"),
         (_sensor(_config(valid_from="2026-12-20T00:00:00")), "timezone"),
         (_sensor(_config(unti="degC")), "unti"),
         (_sensor(configs=[]), "at least 1"),
@@ -113,18 +129,34 @@ def test_duplicate_sensor_is_rejected():
 
 
 def _row(lower=None, upper=None, **thresholds) -> PeriodRow:
-    return PeriodRow(lower, upper, "degC", None, 40.0, None, None, None, None)._replace(
-        **thresholds
-    )
+    return PeriodRow(
+        lower, upper, "degC", None, 40.0, None, None, None, None, None, None
+    )._replace(**thresholds)
 
 
 def test_period_rows_follow_the_configs():
     entry = SensorEntry.model_validate(
-        _sensor(_config(valid_max=40), _config(valid_from=T1, valid_max=35, max_rate=1))
+        _sensor(
+            _config(valid_max=40),
+            _config(
+                valid_from=T1,
+                valid_max=35,
+                max_rate=1,
+                drift_window="3d",
+                max_drift=0.5,
+            ),
+        )
     )
     assert period_rows(entry) == [
         _row(None, T1),
-        _row(T1, None, valid_max=35.0, max_rate=1.0),
+        _row(
+            T1,
+            None,
+            valid_max=35.0,
+            max_rate=1.0,
+            drift_window=timedelta(days=3),
+            max_drift=0.5,
+        ),
     ]
 
 
@@ -307,8 +339,8 @@ def test_first_sync_appends_periods_and_rechecks_all_readings():
         p for q, p in conn.statements if q.startswith("INSERT INTO sensor_config")
     ]
     assert inserts == [
-        (1, None, T1, "degC", None, 40.0, None, None, None, None),
-        (1, T1, None, "degC", None, 35.0, None, None, None, None),
+        (1, None, T1, "degC", None, 40.0, None, None, None, None, None, None),
+        (1, T1, None, "degC", None, 35.0, None, None, None, None, None, None),
     ]
     rechecks = [
         p

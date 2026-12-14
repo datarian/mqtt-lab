@@ -28,6 +28,8 @@ class SensorConfigEntry(_Strict):
     max_rate: float | None = Field(default=None, gt=0)  # unit per minute
     flatline_window: Duration | None = None
     flatline_tolerance: float | None = Field(default=None, ge=0)
+    drift_window: Duration | None = None  # whole days, at least 2
+    max_drift: float | None = Field(default=None, gt=0)  # unit per day
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -39,6 +41,13 @@ class SensorConfigEntry(_Strict):
             raise ValueError("valid_min must not exceed valid_max")
         if (self.flatline_window is None) != (self.flatline_tolerance is None):
             raise ValueError("set flatline_window and flatline_tolerance together")
+        if (self.drift_window is None) != (self.max_drift is None):
+            raise ValueError("set drift_window and max_drift together")
+        if self.drift_window is not None and (
+            self.drift_window < timedelta(days=2)
+            or self.drift_window % timedelta(days=1)
+        ):
+            raise ValueError("drift_window must be a whole number of days, at least 2")
         return self
 
 
@@ -99,6 +108,8 @@ class PeriodRow(NamedTuple):
     max_rate: float | None
     flatline_window: timedelta | None
     flatline_tolerance: float | None
+    drift_window: timedelta | None
+    max_drift: float | None
 
 
 def period_rows(sensor: SensorEntry) -> list[PeriodRow]:
@@ -113,6 +124,8 @@ def period_rows(sensor: SensorEntry) -> list[PeriodRow]:
             c.max_rate,
             c.flatline_window,
             c.flatline_tolerance,
+            c.drift_window,
+            c.max_drift,
         )
         for lower, upper, c in sensor.periods()
     ]
@@ -188,12 +201,14 @@ _UPSERT_SENSOR = (
 )
 _INSERT_CONFIG = (
     "INSERT INTO sensor_config (sensor_id, period, unit, valid_min, valid_max, "
-    "expected_interval, max_rate, flatline_window, flatline_tolerance) "
-    "VALUES (%s, tstzrange(%s, %s), %s, %s, %s, %s, %s, %s, %s)"  # NULL bound = unbounded
+    "expected_interval, max_rate, flatline_window, flatline_tolerance, "
+    "drift_window, max_drift) "
+    "VALUES (%s, tstzrange(%s, %s), %s, %s, %s, %s, %s, %s, %s, %s, %s)"  # NULL bound = unbounded
 )
 _SELECT_PERIODS = (
     "SELECT lower(period), upper(period), unit, valid_min, valid_max, "
-    "expected_interval, max_rate, flatline_window, flatline_tolerance "
+    "expected_interval, max_rate, flatline_window, flatline_tolerance, "
+    "drift_window, max_drift "
     "FROM sensor_config WHERE sensor_id = %s ORDER BY lower(period) NULLS FIRST"
 )
 _CLOSE_PERIOD = (
