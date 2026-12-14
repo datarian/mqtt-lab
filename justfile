@@ -53,18 +53,34 @@ sync-sensors file='sensors.yaml':
     uv run mqtt-lab-admin sync-sensors --file {{file}}
 
 # Re-evaluate the windowed flags (spike, flatline) from a time on, then refresh the
-# rollups, e.g. `just recheck 2026-12-01` or `just recheck 2026-12-01 limmat-zurich/temperature`
-# (unknown sensor: all sensors). The flatline check and the refresh start
-# flatline_reach() (the longest flatline window) earlier: windows after `since` reach back.
+# rollups, e.g. `just recheck 2026-12-01`, `just recheck 14d` (14 days before now) or
+# `just recheck 2026-12-01 limmat-zurich/temperature` (unknown sensor: all sensors).
+# The flatline check and the refresh start flatline_reach() (the longest flatline
+# window) earlier: windows after `since` reach back.
 recheck since sensor='':
-    docker compose exec db psql -U postgres -c "select spike_check('{{since}}', 'infinity', (select id from sensor where site || '/' || signal = nullif('{{sensor}}', ''))) as spikes_changed" -c "select flatline_check('{{since}}', 'infinity', (select id from sensor where site || '/' || signal = nullif('{{sensor}}', ''))) as flatlines_changed"
-    docker compose exec db psql -U postgres -c "call refresh_continuous_aggregate('reading_5m', time_bucket('1 hour', '{{since}}'::timestamptz - flatline_reach()), null)" -c "call refresh_continuous_aggregate('reading_1h', time_bucket('1 hour', '{{since}}'::timestamptz - flatline_reach()), null)"
+    #!/usr/bin/env sh
+    set -eu
+    start=$(just _since '{{since}}')
+    echo "since $start"
+    docker compose exec db psql -U postgres -c "select spike_check('$start', 'infinity', (select id from sensor where site || '/' || signal = nullif('{{sensor}}', ''))) as spikes_changed" -c "select flatline_check('$start', 'infinity', (select id from sensor where site || '/' || signal = nullif('{{sensor}}', ''))) as flatlines_changed"
+    docker compose exec db psql -U postgres -c "call refresh_continuous_aggregate('reading_5m', time_bucket('1 hour', '$start'::timestamptz - flatline_reach()), null)" -c "call refresh_continuous_aggregate('reading_1h', time_bucket('1 hour', '$start'::timestamptz - flatline_reach()), null)"
 
 # Refresh both rollups from a time on (changes older than their 1-day policy window),
-# e.g. `just refresh-rollups 2026-12-01`; `-infinity` refreshes everything. The start
-# is rounded down to the full hour: a refresh skips buckets only partly inside it.
+# e.g. `just refresh-rollups 2026-12-01` or `just refresh-rollups 14d`; `-infinity`
+# refreshes everything. The start is rounded down to the full hour: a refresh skips
+# buckets only partly inside it.
 refresh-rollups since:
-    docker compose exec db psql -U postgres -c "call refresh_continuous_aggregate('reading_5m', time_bucket('1 hour', '{{since}}'::timestamptz), null)" -c "call refresh_continuous_aggregate('reading_1h', time_bucket('1 hour', '{{since}}'::timestamptz), null)"
+    #!/usr/bin/env sh
+    set -eu
+    start=$(just _since '{{since}}')
+    echo "since $start"
+    docker compose exec db psql -U postgres -c "call refresh_continuous_aggregate('reading_5m', time_bucket('1 hour', '$start'::timestamptz), null)" -c "call refresh_continuous_aggregate('reading_1h', time_bucket('1 hour', '$start'::timestamptz), null)"
+
+# `since` as an absolute time: an interval Postgres understands (14d, 2h, '3 days')
+# counts back from now, anything else is a timestamp (2026-12-01, -infinity).
+[private]
+_since since:
+    @docker compose exec -T db psql -U postgres -tAc "select case when pg_input_is_valid('{{since}}', 'interval') then now() - '{{since}}'::text::interval else '{{since}}'::text::timestamptz end"
 
 # Show TimescaleDB background jobs (e.g. the spike check) and their last runs
 jobs:
