@@ -2,6 +2,10 @@
 # Durations: <int><s|m|h|d>, e.g. 30s, 5m, 2h, 1d.
 seed: 42 # remove for different values on every run
 broker: { host: localhost, port: 1883 }
+# Signal values model December (no seasonal cycle yet): rivers and lakes buffer
+# temperature, so daily cycles are small. limmat-zurich = Lake Zurich outflow (lake
+# 0-20 m: ~261 uS/cm); aare-bern from NADUF Bern-Schoenau daily means and ranges;
+# greifensee values are estimates (winter low 3.5 degC; oxygen near saturation).
 application:
   id: "b4e0f3a2-6c1d-4f2e-9a7b-3d5c8e1f0a42"
   name: water-quality
@@ -13,11 +17,11 @@ devices:
     # Uncomment while `just sim` runs to inject duplicates (5% of uplinks sent 2 extra times):
     # faults: { duplicate: { p: 0.05, copies: 2 } }
     signals:
-      temperature: { base: 12.0, daily_amplitude: 3.0, noise: 0.1, decimals: 2 }
+      temperature: { base: 7.5, daily_amplitude: 0.3, noise: 0.05, decimals: 2 }
       # Out-of-range values: replace the line above with this one (1% of readings report -999,
       # which the ingest flags out_of_range):
-      # temperature: { base: 12.0, daily_amplitude: 3.0, noise: 0.1, decimals: 2, faults: { out_of_range: { p: 0.01, value: -999 } } }
-      conductivity: { base: 350, noise: 5, decimals: 0 }
+      # temperature: { base: 7.5, daily_amplitude: 0.3, noise: 0.05, decimals: 2, faults: { out_of_range: { p: 0.01, value: -999 } } }
+      conductivity: { base: 258, noise: 2, decimals: 0 }
       ph: { base: 8.1, daily_amplitude: 0.15, noise: 0.02, decimals: 2 }
   - dev_eui: "0004a30b001a2b3d"
     name: river-probe-2
@@ -26,14 +30,14 @@ devices:
     # Uncomment to deliver 5% of uplinks 2 h late (measured_at stays, fCnt follows sending):
     # faults: { late: { p: 0.05, delay: 2h } }
     signals:
-      temperature: { base: 10.5, daily_amplitude: 2.5, noise: 0.1, decimals: 2 }
-      conductivity: { base: 300, noise: 4, decimals: 0 }
+      temperature: { base: 6.5, daily_amplitude: 0.25, noise: 0.05, decimals: 2 }
+      conductivity: { base: 320, noise: 3, decimals: 0 }
       # Flatlines: replace the line above with this one (0.1% of readings freeze the value
       # for 3 h, which the flatline check flags once it has lasted 2 h):
-      # conductivity: { base: 300, noise: 4, decimals: 0, faults: { flatline: { p: 0.001, duration: 3h } } }
+      # conductivity: { base: 320, noise: 3, decimals: 0, faults: { flatline: { p: 0.001, duration: 3h } } }
       # Drift: or this one (about every 3.5 days the probe starts reading 10 uS/cm per day
       # lower for 7 days, then is clean again; sensor_drift marks those days suspect):
-      # conductivity: { base: 300, noise: 4, decimals: 0, faults: { drift: { p: 0.0002, rate: -10, duration: 7d } } }
+      # conductivity: { base: 320, noise: 3, decimals: 0, faults: { drift: { p: 0.0002, rate: -10, duration: 7d } } }
   - dev_eui: "0004a30b001a2b3e"
     name: lake-probe-1
     site: greifensee
@@ -41,8 +45,8 @@ devices:
     # Uncomment for outages (~0.2% of readings start a 30 min gap; mode: offline | lost):
     # faults: { outage: { p: 0.002, duration: 30m, mode: offline } }
     signals:
-      temperature: { base: 15.0, daily_amplitude: 1.5, noise: 0.05, decimals: 2 }
+      temperature: { base: 5.5, daily_amplitude: 0.2, noise: 0.03, decimals: 2 }
       # Spikes: replace the line above with this one (0.5% of readings jump ±8 °C for one
       # reading, which the spike check flags within a minute):
-      # temperature: { base: 15.0, daily_amplitude: 1.5, noise: 0.05, decimals: 2, faults: { spike: { p: 0.005, magnitude: 8 } } }
-      dissolved_oxygen: { base: 9.0, daily_amplitude: 1.2, noise: 0.1, decimals: 2 }
+      # temperature: { base: 5.5, daily_amplitude: 0.2, noise: 0.03, decimals: 2, faults: { spike: { p: 0.005, magnitude: 8 } } }
+      dissolved_oxygen: { base: 10.5, daily_amplitude: 0.3, noise: 0.1, decimals: 2 }
