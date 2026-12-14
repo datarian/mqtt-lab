@@ -371,6 +371,8 @@ it arrived.
       max_rate: 1.0           # degC per minute
       flatline_window: 2h
       flatline_tolerance: 0.01
+      drift_window: 3d
+      max_drift: 0.5          # degC per day
     - valid_from: 2026-12-20T00:00:00Z   # recalibrated: complete new entry
       unit: degC
       valid_max: 35
@@ -385,6 +387,7 @@ it arrived.
 | `expected_interval` | gap | how often readings should arrive |
 | `max_rate` | spike | max \|change\| between consecutive readings, in unit per minute |
 | `flatline_window`, `flatline_tolerance` | flatline | flag when max − min over the window is at most the tolerance |
+| `drift_window`, `max_drift` | drift | suspect when the trend of the daily means over the window (whole days, at least 2) exceeds `max_drift`, in unit per day |
 
 Omit a threshold to skip that check for the sensor. `max_rate` is per minute so it
 holds when the interval changes and after gaps; at short intervals it amplifies noise
@@ -468,8 +471,9 @@ Each reading has a `flag` bitmask; `value` is never changed. A reading with
 | 3 | 8 | `flatline` | the reading lies in a stretch whose values stayed within `flatline_tolerance` for at least `flatline_window` (see [Flatline check](#flatline-check)) |
 
 A period that leaves `valid_min`/`valid_max` empty switches the range check off for
-that sensor: no bit. The next windowed check takes the next bit; gaps get none (a gap
-belongs to no reading, see [Gap detection](#gap-detection)).
+that sensor: no bit. The next windowed check takes the next bit; gaps and drift get
+none (they belong to no single reading, see [Gap detection](#gap-detection) and
+[Drift detection](#drift-detection)).
 
 The bits are computed in the database by one function, `config_flags(sensor_id, time,
 value)`, which the ingest's insert calls for every reading (so replays get flags too).
@@ -607,6 +611,49 @@ just psql -c "select s.site, s.signal, g.gap_start as last_reading, g.missed
 just psql -c "select s.site, s.signal, count(*) as gaps, sum(g.missed) as missed
   from reading_gap g join sensor s on s.id = g.sensor_id
   where g.gap_end > '2026-12-12' and g.gap_end <= '2026-12-14' group by 1, 2 order by 1, 2"
+```
+
+### Drift detection
+
+A drifting probe (fouling, ageing) reports values that creep away from the truth a
+little every day. Without a reference measurement the demo can only look for that
+creep: the view `sensor_drift` fits a straight line through a sensor's daily means over
+the last `drift_window` days and marks the day *suspect* when the slope exceeds
+`max_drift` (unit per day). Nothing is corrected and no reading gets a flag.
+
+| column | meaning |
+|---|---|
+| `sensor_id` | the sensor |
+| `day` | UTC day; the last day of the window |
+| `days` | complete days in the window |
+| `slope` | trend of the daily means, unit per day (NULL with fewer than 2 complete days) |
+| `suspect` | `abs(slope) > max_drift`; NULL until the window has all its days |
+
+- **Daily means** come from the clean hourly means in `reading_1h` (flagged readings
+  don't count), each hour weighing the same. A day is complete with at least 22 hourly
+  means. The current day is incomplete, so a day is judged after midnight UTC.
+- **Why daily means:** a daily cycle doesn't cancel out of a regression on hourly
+  values, even over whole days (a daily amplitude of 3 °C can fake 0.6 °C/day over
+  3 days); the mean of a complete day removes it.
+- **Periods:** the thresholds come from the period covering the day, and days before
+  that period's start don't count, so after a recalibration nothing is judged until the
+  window has filled again.
+- **Limitation:** a real trend (a lake warming for a week) looks the same as drift.
+  `suspect` means "check the probe", not "wrong". The simulated signals have no trend,
+  so in the demo only the simulator's drift fault produces one.
+- **A view, not a flag bit:** drift belongs to days, not readings, and a bit computed
+  from the clean rollups would remove its own input. The view reads only `reading_1h`,
+  so it keeps working once raw data has a retention period, and it is as fresh as the
+  rollups (see [Rollups](#rollups)).
+
+```sh
+# suspect days per sensor
+just psql -c "select s.site, s.signal, d.day::date, round(d.slope::numeric, 3) as slope
+  from sensor_drift d join sensor s on s.id = d.sensor_id where d.suspect order by 1, 2, 3"
+# trend history of one sensor
+just psql -c "select d.day::date, d.days, round(d.slope::numeric, 3) as slope, d.suspect
+  from sensor_drift d join sensor s on s.id = d.sensor_id
+  where (s.site, s.signal) = ('aare-bern', 'conductivity') order by 1"
 ```
 
 ## Rollups

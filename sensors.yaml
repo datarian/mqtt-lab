@@ -12,6 +12,8 @@
 #   max_rate                spike: max |change| per minute, in unit/min
 #   flatline_window         flatline: max - min over this window ...
 #   flatline_tolerance      ... at most this much (set both or neither)
+#   drift_window            drift: trend of daily means over these whole days (>= 2) ...
+#   max_drift               ... suspect above this, in unit/day (set both or neither)
 sensors:
   - site: limmat-zurich
     signal: temperature
@@ -23,6 +25,8 @@ sensors:
         max_rate: 1.0
         flatline_window: 2h
         flatline_tolerance: 0.01
+        drift_window: 3d
+        max_drift: 0.5
       # A recalibration on 2026-12-20 would add a second period:
       # - valid_from: 2026-12-20T00:00:00Z
       #   unit: degC
@@ -32,6 +36,8 @@ sensors:
       #   max_rate: 1.0
       #   flatline_window: 2h
       #   flatline_tolerance: 0.01
+      #   drift_window: 3d
+      #   max_drift: 0.5
   - site: limmat-zurich
     signal: conductivity
     configs:
@@ -42,6 +48,8 @@ sensors:
         max_rate: 50
         flatline_window: 2h
         flatline_tolerance: 1
+        drift_window: 3d
+        max_drift: 5
   - site: limmat-zurich
     signal: ph
     configs:
@@ -52,6 +60,8 @@ sensors:
         max_rate: 0.2
         flatline_window: 2h
         flatline_tolerance: 0.005
+        drift_window: 3d
+        max_drift: 0.05
   - site: aare-bern
     signal: temperature
     configs:
@@ -62,6 +72,8 @@ sensors:
         max_rate: 1.0
         flatline_window: 2h
         flatline_tolerance: 0.01
+        drift_window: 3d
+        max_drift: 0.5
   - site: aare-bern
     signal: conductivity
     configs:
@@ -72,6 +84,8 @@ sensors:
         max_rate: 50
         flatline_window: 2h
         flatline_tolerance: 1
+        drift_window: 3d
+        max_drift: 5
   - site: greifensee
     signal: temperature
     configs:
@@ -82,6 +96,8 @@ sensors:
         max_rate: 1.0
         flatline_window: 2h
         flatline_tolerance: 0.01
+        drift_window: 3d
+        max_drift: 0.5
   - site: greifensee
     signal: dissolved_oxygen
     configs:
@@ -92,3 +108,5 @@ sensors:
         max_rate: 2.0
         flatline_window: 2h
         flatline_tolerance: 0.01
+        drift_window: 3d
+        max_drift: 0.3
