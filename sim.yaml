@@ -31,6 +31,9 @@ devices:
       # Flatlines: replace the line above with this one (0.1% of readings freeze the value
       # for 3 h, which the flatline check flags once it has lasted 2 h):
       # conductivity: { base: 300, noise: 4, decimals: 0, faults: { flatline: { p: 0.001, duration: 3h } } }
+      # Drift: or this one (about every 3.5 days the probe starts reading 10 uS/cm per day
+      # lower for 7 days, then is clean again; sensor_drift marks those days suspect):
+      # conductivity: { base: 300, noise: 4, decimals: 0, faults: { drift: { p: 0.0002, rate: -10, duration: 7d } } }
   - dev_eui: "0004a30b001a2b3e"
     name: lake-probe-1
     site: greifensee
