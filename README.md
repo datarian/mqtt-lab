@@ -278,10 +278,11 @@ same topic and format as live traffic. Every 1000 messages it waits for a PUBACK
 keeps memory bounded. It uses its own MQTT client ID, so it can run while `just sim` is
 running. With the example `sim.yaml`, one day is 5760 messages.
 
-Backfilled readings are older than the spike job's 6 h window, so they get no `spike`
-bits on their own, and the rollups' policy covers only the last day. Once the ingest
-has caught up, run `just recheck-spikes <backfill start>`: it rechecks spikes and
-refreshes the [rollups](#rollups).
+Backfilled readings are older than the windows of the spike job (6 h) and the flatline
+job (8 h), so they get no `spike` or `flatline` bits on their own, and the rollups'
+policy covers only the last day. Once the ingest has caught up, run
+`just recheck <backfill start>`: it rechecks spikes and flatlines and refreshes the
+[rollups](#rollups).
 
 ```mermaid
 sequenceDiagram
@@ -308,7 +309,7 @@ doesn't change the generated values.
 | `late` | `{p: 0.05, delay: 2h}` | with probability `p`, the reading is held back and sent `delay` later: `measured_at` keeps the measurement time, `time` is when it was sent, and `fCnt` is the next frame counter at sending (like a device forwarding buffered readings) |
 | `outage` | `{p: 0.002, duration: 30m, mode: offline}` | with probability `p` per reading, an outage starts: every reading scheduled within `duration` is lost. `offline`: the device doesn't transmit, `fCnt` has no gap. `lost`: uplinks are sent but lost on the way, so `fCnt` jumps by the number lost |
 | `out_of_range` (per signal) | `{p: 0.01, value: -999}` | with probability `p` per reading, the signal reports `value` (e.g. a sensor error code) instead of the simulated value; the ingest flags it `out_of_range` if `value` is outside the sensor's range (see [Data quality](#data-quality)) |
-| `spike` (per signal) | `{p: 0.005, magnitude: 8}` | with probability `p` per reading, the signal jumps by `magnitude` up or down (random sign) for that one reading; the [spike check](#spike-check) flags it `spike` within a minute (after a backfill: `just recheck-spikes`). If `out_of_range` hits the same reading, `out_of_range` wins |
+| `spike` (per signal) | `{p: 0.005, magnitude: 8}` | with probability `p` per reading, the signal jumps by `magnitude` up or down (random sign) for that one reading; the [spike check](#spike-check) flags it `spike` within a minute (after a backfill: `just recheck`). If `out_of_range` hits the same reading, `out_of_range` wins |
 
 `sim.yaml` has commented-out examples: `duplicate` on `river-probe-1`, `late` on
 `river-probe-2`, `outage` on `lake-probe-1`, `out_of_range` on `river-probe-1` temperature,
@@ -405,7 +406,8 @@ match.
 New periods may start in the past (a recalibration recorded a day late). The readings
 such a period takes over are **rechecked** in the same transaction: their
 `out_of_range`/`no_config` bits are recomputed with `config_flags()` and their `spike`
-bit with `spike_check()` (a new `max_rate` changes what counts as a spike).
+bit with `spike_check()` (a new `max_rate` changes what counts as a spike) and their
+`flatline` bit with `flatline_check()`.
 Retiring a sensor in the past turns its later readings into `no_config`.
 
 ```
@@ -421,7 +423,7 @@ Recheck by hand (after fixing a period by SQL):
 ```sh
 just psql -c "update reading set flag = (flag & ~3) | config_flags(sensor_id, time, value)
   where flag <> ((flag & ~3) | config_flags(sensor_id, time, value))"
-just recheck-spikes -infinity
+just recheck -infinity
 ```
 
 ```mermaid
@@ -462,9 +464,10 @@ Each reading has a `flag` bitmask; `value` is never changed. A reading with
 | 0 | 1 | `out_of_range` | `value` is below `valid_min` or above `valid_max` of the config period covering the reading's time |
 | 1 | 2 | `no_config` | no config period of the sensor covers the reading's time (e.g. a retired sensor still sending) |
 | 2 | 4 | `spike` | the reading jumps away from the previous reading and back to the next one, both faster than `max_rate` (see [Spike check](#spike-check)) |
+| 3 | 8 | `flatline` | the reading lies in a stretch whose values stayed within `flatline_tolerance` for at least `flatline_window` (see [Flatline check](#flatline-check)) |
 
 A period that leaves `valid_min`/`valid_max` empty switches the range check off for
-that sensor: no bit. Flatline and gap checks will take the next bits.
+that sensor: no bit. The gap check will take the next bit.
 
 The bits are computed in the database by one function, `config_flags(sensor_id, time,
 value)`, which the ingest's insert calls for every reading (so replays get flags too).
@@ -472,15 +475,16 @@ A duplicate keeps the flag of its first arrival.
 
 When sensor metadata gains a period that starts in the past, `just sync-sensors`
 rechecks the affected readings (see [Sensor metadata](#sensor-metadata)). The spike
-check also changes flags after insert. The [rollups](#rollups) pick up such changes
-within a day automatically; the sync and `just recheck-spikes` refresh older ranges
+and flatline checks also change flags after insert. The [rollups](#rollups) pick up such changes
+within a day automatically; the sync and `just recheck` refresh older ranges
 themselves.
 
 ```sh
 # share of flagged readings per sensor
 just psql -c "select s.site, s.signal, count(*) filter (where r.flag & 1 <> 0) as out_of_range,
   count(*) filter (where r.flag & 2 <> 0) as no_config,
-  count(*) filter (where r.flag & 4 <> 0) as spike, count(*) as total
+  count(*) filter (where r.flag & 4 <> 0) as spike,
+  count(*) filter (where r.flag & 8 <> 0) as flatline, count(*) as total
   from reading r join sensor s on s.id = r.sensor_id group by 1, 2 order by 1, 2"
 
 # what would a value get? (handy when tuning sensors.yaml)
@@ -520,11 +524,45 @@ next run. For readings that arrive later than that, including everything a
 [backfill](#backfill) writes, rerun the check by hand once the ingest has caught up:
 
 ```sh
-just jobs                                                  # job status, last run, failures
-just recheck-spikes 2026-12-01                              # all sensors from a time on
-just recheck-spikes 2026-12-01 limmat-zurich/temperature    # one sensor (an unknown name rechecks all)
+just jobs                                           # job status, last run, failures
+just recheck 2026-12-01                             # spike and flatline, all sensors from a time on
+just recheck 2026-12-01 limmat-zurich/temperature   # one sensor (an unknown name rechecks all)
 just psql -c "select alter_job(job_id, config => '{\"lookback\": \"1 day\"}')
   from timescaledb_information.jobs where proc_name = 'spike_job'"   # widen the window
+```
+
+### Flatline check
+
+A stuck sensor keeps reporting (nearly) the same value. For each reading, the check
+looks at the window of length `flatline_window` ending at it, with the thresholds of
+the period covering that reading. The window is flat when
+
+- it holds at least two readings,
+- its first reading is no later than one `expected_interval` after the window start
+  (a short stretch after a gap doesn't count), and
+- max − min of its values is at most `flatline_tolerance`.
+
+Every reading inside a flat window gets the `flatline` bit, so once a stretch has
+lasted the window, the whole stretch is flagged from its first reading on. Shorter
+stretches are not flagged. Readings count whatever their other flags. Sensors
+without `flatline_window` are never flagged.
+
+Known limitation: an outage inside a window with equal values on both sides looks
+flat, because the check only sees the readings around the gap.
+
+Like the spike check it runs in the database: `flatline_check(from, to, sensor_id)`
+re-evaluates the bit for a time range, and the job `flatline_job` calls it every
+5 minutes for the last 8 hours (the spike job's 6 h of lateness plus the 2 h
+window). A window that ends after `from` reaches back up to the longest
+`flatline_window` (`flatline_reach()`), so the function also rechecks readings that
+far before `from`, and the refreshes after a recheck start that much earlier too.
+Older late data and backfills: `just recheck <since>` (see [Spike check](#spike-check)).
+
+```sh
+# stuck stretches per sensor
+just psql -c "select s.site, s.signal, min(r.time), max(r.time), count(*)
+  from reading r join sensor s on s.id = r.sensor_id where r.flag & 8 <> 0
+  group by 1, 2 order by 1, 2"
 ```
 
 ## Rollups
@@ -541,11 +579,15 @@ time ranges instead of the raw table.
 | `avg`, `min`, `max` | over the clean readings only, so a `-999` or a spike can't distort them |
 | `n_out_of_range`, `n_no_config`, `n_spike` | readings with that flag bit (a reading can have several) |
 
+`flatline` has no count column yet. Flatlined readings already leave `n_clean` and
+`avg`/`min`/`max`, since those use `flag = 0`.
+
 Both use real-time aggregation: buckets newer than the last refresh are computed from
 `reading` on the fly, so the newest data is always included. A refresh policy
 re-materializes the **last day** every 5 minutes (`reading_5m`) or 30 minutes
-(`reading_1h`). That window covers late uplinks (the simulator's `late` fault) and the
-spike job's 6 h window, so their changes reach the rollups by themselves.
+(`reading_1h`). That window covers late uplinks (the simulator's `late` fault), the
+spike job's 6 h and the flatline job's 8 h windows, so their changes reach the rollups
+by themselves.
 
 Changes older than a day need an explicit refresh:
 
@@ -553,19 +595,21 @@ Changes older than a day need an explicit refresh:
 flowchart LR
     reading[(reading)] -->|"policy: last day"| r5[(reading_5m)]
     reading -->|"policy: last day"| r1[(reading_1h)]
-    sync["just sync-sensors<br/>(recheck)"] -->|"refresh from recheck start"| r5 & r1
-    spikes["just recheck-spikes"] -->|"refresh from since"| r5 & r1
+    sync["just sync-sensors<br/>(recheck)"] -->|"refresh from recheck start − flatline reach"| r5 & r1
+    recheck["just recheck"] -->|"refresh from since − flatline reach"| r5 & r1
     manual["just refresh-rollups"] -->|"refresh from since"| r5 & r1
 ```
 
-- `just sync-sensors` refreshes both rollups from the earliest recheck, after its
-  transaction (`refresh_continuous_aggregate` refuses to run inside one).
-- `just recheck-spikes <since>` refreshes from `<since>` after rechecking.
+- `just sync-sensors` refreshes both rollups from the earliest recheck, moved back by
+  `flatline_reach()`, after its transaction (`refresh_continuous_aggregate` refuses to
+  run inside one).
+- `just recheck <since>` refreshes from `<since>` minus `flatline_reach()` after
+  rechecking.
 - `just refresh-rollups <since>` for anything else, e.g. a manual flag change or late
-  data older than a day. A [backfill](#backfill) needs `just recheck-spikes <start>`,
+  data older than a day. A [backfill](#backfill) needs `just recheck <start>`,
   which includes the refresh.
 
-Every explicit refresh starts at the full hour before the given time:
+Every explicit refresh starts at the full hour before its start time:
 `refresh_continuous_aggregate` recomputes only buckets that lie entirely inside its
 window, so a start in the middle of a bucket would leave that bucket stale.
 
@@ -713,9 +757,9 @@ Run `just` to list all recipes:
 | `just sim [config]` | run the sensor simulator (default `sim.yaml`; edits apply live) |
 | `just backfill [days] [config]` | publish N days (default 14) of simulated history |
 | `just sync-sensors [file]` | write sensor metadata from `sensors.yaml` (or another file) to the DB |
-| `just recheck-spikes <since> [site/signal]` | re-evaluate spike flags from a time on (for data later than the job's 6 h window), then refresh the rollups |
+| `just recheck <since> [site/signal]` | re-evaluate spike and flatline flags from a time on (data later than the jobs' windows, backfills), then refresh the rollups |
 | `just refresh-rollups <since>` | refresh both rollups from a time on (changes older than their 1-day window) |
-| `just jobs` | TimescaleDB background jobs (spike check, rollup refresh policies) and their last runs |
+| `just jobs` | TimescaleDB background jobs (spike and flatline checks, rollup refresh policies) and their last runs |
 | `just ingest` | run the ingest service (MQTT → TimescaleDB) |
 | `just metrics` | run the metrics bridge (`$SYS` and client counters → `metric` table) |
 | `just dead-letters` | list the latest rejected uplinks |

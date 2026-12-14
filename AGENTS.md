@@ -39,7 +39,7 @@ Target data flow (★ = not built yet, see [Task list](#task-list)):
 | Sensor simulator | `src/mqtt_lab/sim/`, `sim.yaml` | live mode with hot reload (`just sim`), backfill (`just backfill`); faults: `duplicate`, `late`, `outage`, `out_of_range`, `spike`; counters on `lab/stats/sim` / `lab/stats/backfill` |
 | ChirpStack v4 | — | missing |
 | Sensor metadata | `sensors.yaml`, `src/mqtt_lab/sensors.py`, `just sync-sensors` | `sensor` + `sensor_config` (validity periods) synced from YAML; `reading.sensor_id` references `sensor` |
-| Data-quality checks | `config_flags()`, `spike_check()` + `spike_job` (migrations), `subscriber.py` | out-of-range and no-config bits set on insert; spike bit by a TimescaleDB job (every minute, 6 h window); flatline, gap, drift missing |
+| Data-quality checks | `config_flags()`, `spike_check()` + `spike_job`, `flatline_check()` + `flatline_job` (migrations), `subscriber.py` | out-of-range and no-config bits set on insert; spike bit by a TimescaleDB job (every minute, 6 h window); flatline bit by a job (every 5 minutes, 8 h window); gap, drift missing |
 | Rollups / retention | `reading_5m`, `reading_1h` (migrations), `just refresh-rollups` | continuous aggregates (clean-only avg/min/max, flag counts), real-time, 1-day refresh policies; retention missing |
 | Broker metrics | `src/mqtt_lab/metrics.py`, `just metrics`, `metric` table | numeric `$SYS/broker/#` values and `lab/stats/+` client counters stored; sim, backfill and ingest publish their counters; dashboard "Broker and clients" |
 
@@ -156,14 +156,17 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
 - Config-based quality bits come from `config_flags()` only (ingest insert, and later the
   sensor sync's recheck).
 - The spike bit comes from `spike_check()` only (the `spike_job` TimescaleDB job, the
-  sensor sync's recheck, `just recheck-spikes`). Jobs are created in migrations
+  sensor sync's recheck, `just recheck`). Jobs are created in migrations
   (`add_job`), never by hand.
+- The flatline bit comes from `flatline_check()` only (the `flatline_job` TimescaleDB
+  job, the sensor sync's recheck, `just recheck`). It rechecks from
+  `from − flatline_reach()`, and refreshes after a recheck start that much earlier.
 - Rollups (`reading_5m`, `reading_1h`) aggregate clean readings only (`flag = 0`) plus
   per-bit flag counts. Anything that changes flags or inserts data older than one day
   must refresh them (`refresh_continuous_aggregate`, outside a transaction): the sensor
-  sync and `just recheck-spikes` do; otherwise `just refresh-rollups <since>`. All three
+  sync and `just recheck` do; otherwise `just refresh-rollups <since>`. All three
   round the start down to the full hour (a refresh skips buckets only partly inside its
-  window).
+  window). The sync and `just recheck` first go back by `flatline_reach()`.
 - `sensor_config` periods are append-only: the sync appends and closes the open period,
   refuses other changes, and rechecks flags from the new period's start.
 - Schema changes only through new dbmate migration files in `db/migrations/`
@@ -205,7 +208,7 @@ Exact duplicates are dropped.
 |---|---|---|
 | Out-of-range | per-sensor min/max (metadata) | per message, can run at ingest |
 | Spike | previous value(s), max rate of change | out and back vs. `max_rate`; scheduled SQL job (`spike_check()`) |
-| Flatline | window of N readings, tolerance | windowed, batch/SQL |
+| Flatline | window ending at each reading, tolerance, expected interval | whole stuck stretch; scheduled SQL job (`flatline_check()`) |
 | Gap | expected reporting interval (metadata) | windowed; `time_bucket_gapfill` |
 | Drift | reference / co-located sensor or calibration events | correction stored as time-varying offset, applied on read |
 
@@ -215,12 +218,12 @@ time; flatline is max − min over `flatline_window` ≤ `flatline_tolerance`. C
 the config period that covers the reading's measured time (`period @> time`).
 
 Flag encoding (decided): bitmask in `reading.flag`, 1 = `out_of_range`, 2 = `no_config`,
-4 = `spike`; new checks take the next free bit. Per-message checks that only need
+4 = `spike`, 8 = `flatline`; new checks take the next free bit. Per-message checks that only need
 `sensor_config` run in the ingest insert via the SQL function `config_flags()` (single
 definition; changing it needs a migration). Windowed checks (decided with spike) run
-as TimescaleDB jobs that re-evaluate a lookback window (spike: every minute, 6 h);
-older late data, including every backfill, is rechecked by hand
-(`just recheck-spikes <start>`, after the ingest has caught up).
+as TimescaleDB jobs that re-evaluate a lookback window (spike: every minute, 6 h;
+flatline: every 5 minutes, 8 h); older late data, including every backfill, is
+rechecked by hand (`just recheck <start>`, after the ingest has caught up).
 
 ### Rollups, retention, late data
 
@@ -230,17 +233,17 @@ older late data, including every backfill, is rechecked by hand
 - Refresh policy windows (`start_offset`) set how late data can arrive and still be
   folded into rollups automatically. Anything later needs a manual
   `refresh_continuous_aggregate`. Policy window: 1 day (covers the simulator's `late`
-  fault and the spike job's 6 h).
+  fault, the spike job's 6 h and the flatline job's 8 h).
 - Flags change after insert too: a sensor-sync recheck (backdated period or
-  retirement) rewrites flags of old readings, and the spike job rewrites bit 4 for
-  readings up to 6 h old (older via `just recheck-spikes`). Continuous aggregates
-  record those changes but refresh them only inside their policy window. The sync
-  refreshes both aggregates from the earliest `recheck_from` after its commit;
-  `just recheck-spikes` refreshes from its `since`.
+  retirement) rewrites flags of old readings, and the spike and flatline jobs rewrite
+  bits 4 and 8 for readings up to 6 h / 8 h old (older via `just recheck`). Continuous
+  aggregates record those changes but refresh them only inside their policy window.
+  The sync refreshes both aggregates from the earliest `recheck_from` after its commit;
+  `just recheck` refreshes from its `since`. Both go back by `flatline_reach()` first.
 - Retention: drop raw chunks after a short period, keep rollups longer. The raw
   retention period must be longer than the aggregates' 1-day refresh window, or late
   data can be dropped before it is aggregated. Every explicit refresh (sync,
-  `recheck-spikes`, `refresh-rollups`) must then start no earlier than the retention
+  `recheck`, `refresh-rollups`) must then start no earlier than the retention
   cutoff: refreshing a range whose raw chunks were dropped deletes those rollup buckets.
   The cap applies to the rounded start.
 - Optional: compression (columnstore) on older raw chunks. Note how it interacts with
@@ -341,11 +344,11 @@ Legend: `[x]` done · `[~]` partial · `[ ]` not started.
 - [x] Link `reading` to sensor metadata (`reading.sensor_id` → `sensor`)
 
 ### Data quality
-- [x] Flag bitmask definition (1 out_of_range, 2 no_config)
+- [x] Flag bitmask definition (1 out_of_range, 2 no_config, 4 spike, 8 flatline)
 - [x] Out-of-range check (`config_flags()` in the ingest insert; recheck on sensor changes in PR 6b)
 - [x] Recheck flags when sensor periods change; append-only periods
-- [x] Spike check (TimescaleDB job `spike_job`, `just recheck-spikes`)
-- [ ] Flatline check
+- [x] Spike check (TimescaleDB job `spike_job`, `just recheck`)
+- [x] Flatline check (TimescaleDB job `flatline_job`, `just recheck`; whole stuck stretch)
 - [ ] Gap detection (view or job based on expected interval)
 - [ ] Drift strategy: reference comparison + stored offset correction, applied on read
 
