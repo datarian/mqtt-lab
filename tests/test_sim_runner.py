@@ -330,3 +330,31 @@ def test_live_run_and_backfill_freeze_alike():
     assert live == backfill
     temps = [v["temperature"] for _, v in sorted(live.items())]
     assert any(a == b for a, b in zip(temps, temps[1:]))  # at least one freeze
+
+
+def test_live_run_and_backfill_drift_alike():
+    raw = _raw(A)
+    raw["devices"][0]["signals"]["temperature"]["faults"] = {
+        "drift": {"p": 0.05, "rate": 100, "duration": "10m"}
+    }
+    config = SimConfig.model_validate(raw)
+    state = apply_config({}, config, NOW)
+    publisher = FakePublisher()
+    _run(publisher, config, state, minutes=59)
+    live = {
+        e.object.measured_at: e.object.values for _, e in publisher.sent if e.object
+    }
+    backfill = {
+        e.object.measured_at: e.object.values
+        for _, e, _ in backfill_events(config, NOW, NOW + timedelta(minutes=60))
+        if e.object
+    }
+    assert live == backfill
+    clean = {
+        e.object.measured_at: e.object.values
+        for _, e, _ in backfill_events(
+            SimConfig.model_validate(_raw(A)), NOW, NOW + timedelta(minutes=60)
+        )
+        if e.object
+    }
+    assert live != clean  # at least one episode

@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from mqtt_lab.sim.config import (
     DeviceConfig,
+    DriftFault,
     FlatlineFault,
     OutOfRangeFault,
     SignalConfig,
@@ -237,7 +238,7 @@ def test_value_faults_draw_only_when_configured():
     values = {"temperature": 12.0, "conductivity": 350.0}
 
     untouched = fault_rng(1, "d")
-    apply_value_faults(_two_signals(), T0, dict(values), untouched, {})
+    apply_value_faults(_two_signals(), T0, dict(values), untouched, FaultState())
     assert untouched.random() == fault_rng(1, "d").random()  # nothing drawn
 
     drawn = fault_rng(1, "d")
@@ -246,7 +247,7 @@ def test_value_faults_draw_only_when_configured():
         T0,
         dict(values),
         drawn,
-        {},
+        FaultState(),
     )
     assert drawn.random() != fault_rng(1, "d").random()  # one draw for temperature
 
@@ -329,7 +330,11 @@ def test_spike_draws_once_plus_once_for_the_sign_when_hit(p, draws):
     values = {"temperature": 12.0, "conductivity": 350.0}
     rng = fault_rng(1, "d")
     apply_value_faults(
-        _two_signals({"spike": {"p": p, "magnitude": 8}}), T0, dict(values), rng, {}
+        _two_signals({"spike": {"p": p, "magnitude": 8}}),
+        T0,
+        dict(values),
+        rng,
+        FaultState(),
     )
     expected = fault_rng(1, "d")
     for _ in range(draws):
@@ -396,10 +401,10 @@ def test_no_spike_or_out_of_range_while_frozen():
 
 def test_frozen_signal_draws_no_faults():
     device = _two_signals({**FLATLINE_5M, **SPIKE})
-    frozen = {"temperature": (T0 + timedelta(minutes=5), 7.0)}
+    state = FaultState(frozen={"temperature": (T0 + timedelta(minutes=5), 7.0)})
     values = {"temperature": 12.0, "conductivity": 350.0}
     rng = fault_rng(1, "d")
-    apply_value_faults(device, T0 + timedelta(minutes=1), values, rng, frozen)
+    apply_value_faults(device, T0 + timedelta(minutes=1), values, rng, state)
     assert values["temperature"] == 7.0
     assert rng.random() == fault_rng(1, "d").random()  # nothing drawn
 
@@ -422,3 +427,100 @@ def test_flatline_start_is_logged(caplog):
     with caplog.at_level(logging.INFO):
         _series(_two_signals(FLATLINE_5M), 1)
     assert "probe/temperature: flatline at" in caplog.text
+
+
+DRIFT_5M = {"drift": {"p": 1.0, "rate": 1440, "duration": "5m"}}  # +1 per minute
+
+
+def _temps(series: list) -> list[float]:
+    return [v["temperature"] for v in series]
+
+
+def test_drift_fault_is_parsed():
+    signal = SignalConfig.model_validate(
+        {"base": 1.0, "faults": {"drift": {"p": 0.1, "rate": -10, "duration": "7d"}}}
+    )
+    assert signal.faults.drift == DriftFault(
+        p=0.1, rate=-10.0, duration=timedelta(days=7)
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"p": 1.5, "rate": 1, "duration": "7d"},
+        {"p": 0.1, "rate": 0, "duration": "7d"},
+        {"p": 0.1, "duration": "7d"},
+        {"p": 0.1, "rate": 1, "duration": "0m"},
+        {"p": 0.1, "rate": 1, "duration": "7d", "rat": 1},
+    ],
+)
+def test_invalid_drift_fault_is_rejected(fault):
+    with pytest.raises(ValidationError):
+        SignalConfig.model_validate({"base": 1.0, "faults": {"drift": fault}})
+
+
+def test_drift_grows_linearly_and_resets_after_its_duration():
+    clean = _series(_two_signals(), 7)
+    drifted = _series(_two_signals(DRIFT_5M), 7)
+    offsets = [d - c for d, c in zip(_temps(drifted), _temps(clean))]
+    # +1 per minute for 5 minutes; at 5 min the episode ends and (p = 1) a new one starts
+    assert offsets == pytest.approx([0, 1, 2, 3, 4, 0, 1])
+    assert [v["conductivity"] for v in drifted] == [v["conductivity"] for v in clean]
+
+
+def test_drifting_signal_draws_no_drift():
+    state = FaultState(
+        drifting={"temperature": (T0, T0 + timedelta(minutes=5), 1440.0)}
+    )
+    values = {"temperature": 12.0, "conductivity": 350.0}
+    rng = fault_rng(1, "d")
+    apply_value_faults(
+        _two_signals(DRIFT_5M), T0 + timedelta(minutes=2), values, rng, state
+    )
+    assert values["temperature"] == pytest.approx(14.0)
+    assert rng.random() == fault_rng(1, "d").random()  # nothing drawn
+
+
+def test_running_drift_continues_without_its_config():
+    start = T0 - timedelta(minutes=10)
+    state = FaultState(
+        drifting={"temperature": (start, T0 + timedelta(hours=1), 1440.0)}
+    )
+    clean = _series(_two_signals(), 2)
+    series = _series(_two_signals(), 2, state)
+    assert [d - c for d, c in zip(_temps(series), _temps(clean))] == pytest.approx(
+        [10, 11]
+    )
+
+
+def test_freeze_during_drift_holds_the_drifted_value_and_drift_keeps_its_clock():
+    start = T0 - timedelta(minutes=10)
+    state = FaultState(
+        drifting={"temperature": (start, T0 + timedelta(hours=1), 1440.0)}
+    )
+    device = _two_signals(
+        {"drift": {"p": 0.0, "rate": 1440, "duration": "1h"}, **FLATLINE_5M}
+    )
+    clean = _temps(_series(_two_signals(), 6))
+    temps = _temps(_series(device, 6, state))
+    assert temps[:5] == pytest.approx(
+        [clean[0] + 10] * 5
+    )  # frozen at the drifted value
+    assert temps[5] == pytest.approx(clean[5] + 15)  # next freeze: drift went on
+
+
+def test_spike_adds_to_drift():
+    start = T0 - timedelta(minutes=10)
+    state = FaultState(
+        drifting={"temperature": (start, T0 + timedelta(hours=1), 1440.0)}
+    )
+    clean = _temps(_series(_two_signals(), 1))
+    temps = _temps(_series(_two_signals(SPIKE), 1, state))
+    assert abs(temps[0] - clean[0] - 10) == pytest.approx(8)
+
+
+def test_drift_start_is_logged(caplog):
+    with caplog.at_level(logging.INFO):
+        _series(_two_signals(DRIFT_5M), 1)
+    assert "probe/temperature: drift +1440/day from" in caplog.text

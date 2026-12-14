@@ -28,6 +28,8 @@ class FaultState:
     outage_until: datetime | None = None
     # frozen signals (flatline fault): name -> (until, value)
     frozen: dict[str, tuple[datetime, float]] = field(default_factory=dict)
+    # drifting signals (drift fault): name -> (start, until, rate per day)
+    drifting: dict[str, tuple[datetime, datetime, float]] = field(default_factory=dict)
 
 
 def fault_rng(seed: int | None, dev_eui: str) -> random.Random:
@@ -66,14 +68,17 @@ def apply_value_faults(
     t: datetime,
     values: dict[str, float],
     rng: random.Random,
-    frozen: dict[str, tuple[datetime, float]],
+    state: FaultState,
 ) -> None:
-    """Apply per-signal value faults: flatline, else spike, then out_of_range (which wins).
+    """Apply per-signal value faults: flatline, else drift, spike, then out_of_range.
 
     A frozen signal reports its frozen value until the freeze ends, with no other value
-    faults; the reading that starts a freeze keeps its normal value. Draws only for
-    configured faults of signals that are not frozen.
+    faults; the reading that starts a freeze keeps its normal value. A drifting signal
+    gets an offset growing by `rate` per day since the episode started (0 at its first
+    reading) until it ends; a freeze during drift holds the drifted value. Draws only
+    for configured faults of signals that are not frozen, drift only when not drifting.
     """
+    frozen, drifting = state.frozen, state.drifting
     for name, signal in device.signals.items():
         if name in frozen:
             until, value = frozen[name]
@@ -81,6 +86,25 @@ def apply_value_faults(
                 values[name] = value
                 continue
             del frozen[name]
+        if name in drifting:
+            start, until, rate = drifting[name]
+            if t < until:
+                offset = rate * ((t - start) / timedelta(days=1))
+                values[name] = round(values[name] + offset, signal.decimals)
+            else:
+                del drifting[name]
+        drift = signal.faults.drift
+        if name not in drifting and drift is not None and rng.random() < drift.p:
+            until = t + drift.duration
+            drifting[name] = (t, until, drift.rate)
+            log.info(
+                "%s/%s: drift %+g/day from %s until %s",
+                device.name,
+                name,
+                drift.rate,
+                t,
+                until,
+            )
         flatline = signal.faults.flatline
         if flatline is not None and rng.random() < flatline.p:
             until = t + flatline.duration
@@ -129,7 +153,7 @@ def plan_reading(
             state.outage_until,
         )
         return None
-    apply_value_faults(device, t, values, faults, state.frozen)
+    apply_value_faults(device, t, values, faults, state)
     copies = duplicate_count(device, faults)
     delay = late_delay(device, faults)
     return Pending(t + delay if delay else t, t, values, copies)

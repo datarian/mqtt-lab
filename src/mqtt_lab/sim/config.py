@@ -58,10 +58,25 @@ class FlatlineFault(_Strict):
     duration: Duration
 
 
+class DriftFault(_Strict):
+    """With probability `p`, the signal drifts by `rate` per day for `duration`, then resets."""
+
+    p: float = Field(ge=0, le=1)
+    rate: float  # unit per day; the sign gives the direction
+    duration: Duration
+
+    @model_validator(mode="after")
+    def _nonzero(self) -> Self:
+        if self.rate == 0:
+            raise ValueError("rate must not be 0")
+        return self
+
+
 class ValueFaults(_Strict):
     spike: SpikeFault | None = None
     out_of_range: OutOfRangeFault | None = None
     flatline: FlatlineFault | None = None
+    drift: DriftFault | None = None
 
 
 class SignalConfig(_Strict):
