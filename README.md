@@ -243,6 +243,7 @@ running); a changed `broker` needs a restart.
 | `devices[].signals.<name>.decimals` | `2` | rounding |
 | `devices[].signals.<name>.faults.out_of_range.p` / `.value` | off | value fault, see [Faults](#faults) |
 | `devices[].signals.<name>.faults.spike.p` / `.magnitude` | off | value fault, see [Faults](#faults) |
+| `devices[].signals.<name>.faults.flatline.p` / `.duration` | off | value fault, see [Faults](#faults) |
 | `devices[].faults.duplicate.p` / `.copies` | off / `1` | fault injection, see [Faults](#faults) |
 | `devices[].faults.late.p` / `.delay` | off | fault injection, see [Faults](#faults) |
 | `devices[].faults.outage.p` / `.duration` / `.mode` | off / required / `offline` | fault injection, see [Faults](#faults) |
@@ -310,12 +311,14 @@ doesn't change the generated values.
 | `outage` | `{p: 0.002, duration: 30m, mode: offline}` | with probability `p` per reading, an outage starts: every reading scheduled within `duration` is lost. `offline`: the device doesn't transmit, `fCnt` has no gap. `lost`: uplinks are sent but lost on the way, so `fCnt` jumps by the number lost |
 | `out_of_range` (per signal) | `{p: 0.01, value: -999}` | with probability `p` per reading, the signal reports `value` (e.g. a sensor error code) instead of the simulated value; the ingest flags it `out_of_range` if `value` is outside the sensor's range (see [Data quality](#data-quality)) |
 | `spike` (per signal) | `{p: 0.005, magnitude: 8}` | with probability `p` per reading, the signal jumps by `magnitude` up or down (random sign) for that one reading; the [spike check](#spike-check) flags it `spike` within a minute (after a backfill: `just recheck`). If `out_of_range` hits the same reading, `out_of_range` wins |
+| `flatline` (per signal) | `{p: 0.001, duration: 3h}` | with probability `p` per reading, the signal freezes at its current value for `duration` (a stuck sensor): no noise and no other value faults while frozen; other signals keep going. Readings lost in an outage stay lost, and the freeze ends on time. The [flatline check](#flatline-check) flags the whole stretch once it has lasted the sensor's `flatline_window` (2 h), within 5 minutes (after a backfill: `just recheck`) |
 
 `sim.yaml` has commented-out examples: `duplicate` on `river-probe-1`, `late` on
 `river-probe-2`, `outage` on `lake-probe-1`, `out_of_range` on `river-probe-1` temperature,
-`spike` on `lake-probe-1` temperature;
-uncomment one to try. Every outage start is
-logged with device, mode and end time.
+`spike` on `lake-probe-1` temperature, `flatline` on `river-probe-2` conductivity;
+uncomment one to try. Every outage start is logged with device, mode and end time,
+every flatline start with device, signal, frozen value and end time. Removing the
+fault during a freeze lets that freeze run to its end.
 The simulator's log line then reads `published N (incl. D duplicates), acked N`, and the
 ingest logs `0 rows inserted` for each duplicate: the primary key absorbs them.
 

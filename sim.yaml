@@ -28,6 +28,9 @@ devices:
     signals:
       temperature: { base: 10.5, daily_amplitude: 2.5, noise: 0.1, decimals: 2 }
       conductivity: { base: 300, noise: 4, decimals: 0 }
+      # Flatlines: replace the line above with this one (0.1% of readings freeze the value
+      # for 3 h, which the flatline check flags once it has lasted 2 h):
+      # conductivity: { base: 300, noise: 4, decimals: 0, faults: { flatline: { p: 0.001, duration: 3h } } }
   - dev_eui: "0004a30b001a2b3e"
     name: lake-probe-1
     site: greifensee
