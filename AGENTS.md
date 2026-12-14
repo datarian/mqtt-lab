@@ -289,6 +289,13 @@ Ask the owner before implementing any of these:
 5. ~~**Broker metrics storage**~~ (decided): `$SYS` bridge into TimescaleDB (`metric` table, `just metrics`).
 6. ~~**Schema management**~~ (decided): dbmate, plain SQL migrations in `db/migrations/`,
    run by a one-shot Compose service.
+7. **QC tiers and flag provenance:** `reading.flag` is a mutable bitmask without history:
+   jobs and rechecks overwrite it, and nothing records which test or config version set
+   a bit. Option (a): document it as *provisional* real-time QC and stop there. Option
+   (b): add a delayed-mode tier: versioned batch QC code writes a `qc_annotation` layer
+   (reading, test, result, code and config version, run id), expert overrides sit on
+   top, and published snapshots are built from it. Related: adopt a standard flag
+   vocabulary (e.g. QARTOD 1 pass / 2 not evaluated / 3 suspect / 4 fail / 9 missing)?
 
 ## Task list
 
