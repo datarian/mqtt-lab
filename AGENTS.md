@@ -53,6 +53,7 @@ pyproject.toml / uv.lock   # Python 3.13, managed with uv
 src/main.py                # entry point: DB connection + MQTT loop
 src/mqtt_lab/db.py    # DB connection only
 db/migrations/             # schema: dbmate SQL migrations
+docs/schema.md             # schema reference: mermaid ER diagram, functions, jobs
 src/mqtt_lab/subscriber.py  # MQTT → reading table; rejects → dead_letter, replay
 src/mqtt_lab/metrics.py     # $SYS + client counters → metric table
 src/mqtt_lab/models.py     # message contracts: ChirpStack uplink, client stats
@@ -177,6 +178,7 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
   (`just new-migration <name>`, then `just migrate`). Never edit a migration once it is
   applied or committed; never create schema from application code.
 - Each migration has a `-- migrate:down` section that undoes it.
+- Update `docs/schema.md` (diagram, objects, functions and jobs) with every migration.
 - TimescaleDB statements that refuse to run in a transaction (e.g. creating a
   continuous aggregate with data, `refresh_continuous_aggregate`) go **alone** in a file
   marked `-- migrate:up transaction:false`: dbmate sends a file as one request, and
