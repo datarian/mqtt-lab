@@ -900,7 +900,9 @@ Run the hooks by hand with `just check`.
 
 The database schema is managed with [dbmate](https://github.com/amacneil/dbmate):
 plain SQL files in `db/migrations/`, applied in timestamp order and recorded in the
-`schema_migrations` table. `just up` applies pending migrations automatically.
+`schema_migrations` table. `just up` applies pending migrations automatically. The
+resulting schema (tables, views, jobs) is drawn in [docs/schema.md](docs/schema.md);
+update it with every migration.
 
 ```sh
 just new-migration add_sensor_table   # creates db/migrations/<timestamp>_add_sensor_table.sql
@@ -925,6 +927,7 @@ grafana/provisioning/       Grafana datasource and dashboards (JSON in dashboard
 src/main.py                 ingest entry point
 src/mqtt_lab/db.py          DB connection
 db/migrations/              database schema (dbmate SQL migrations)
+docs/schema.md              schema reference (mermaid ER diagram, functions, jobs)
 src/mqtt_lab/subscriber.py  MQTT → reading table; rejects → dead_letter, replay
 src/mqtt_lab/metrics.py     $SYS + client counters → metric table (mqtt-lab-metrics)
 src/mqtt_lab/models.py      message contracts: ChirpStack uplink, client stats
