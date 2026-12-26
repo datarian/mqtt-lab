@@ -10,6 +10,17 @@ last_updated: 2026-12-26
 Each reading has a `flag` bitmask; `value` is never changed. A reading with
 `flag = 0` passed every check that applies to it.
 
+| Check | Result | Runs | Thresholds in `sensors.yaml` |
+|---|---|---|---|
+| Out-of-range | flag bit `out_of_range` | at insert (`config_flags()`) | `valid_min`, `valid_max` |
+| No config | flag bit `no_config` | at insert (`config_flags()`) | — |
+| [Spike](#spike-check) | flag bit `spike` | job every minute, last 6 h | `max_rate` |
+| [Flatline](#flatline-check) | flag bit `flatline` | job every 5 minutes, last 8 h | `flatline_window`, `flatline_tolerance` |
+| [Gap](#gap-detection) | view `reading_gap` | on every query | `expected_interval` |
+| [Drift](#drift-detection) | view `sensor_drift` | on every query | `drift_window`, `max_drift` |
+
+## Flags
+
 | bit | value | name | set when |
 |---|---|---|---|
 | 0 | 1 | `out_of_range` | `value` is below `valid_min` or above `valid_max` of the config period covering the reading's time |
@@ -27,9 +38,9 @@ value)`, which the ingest's insert calls for every reading (so replays get flags
 A duplicate keeps the flag of its first arrival.
 
 When sensor metadata gains a period that starts in the past, `just sync-sensors`
-rechecks the affected readings (see [Sensor metadata](sensors.md#sensor-metadata)). The spike
-and flatline checks also change flags after insert. The [rollups](rollups.md#rollups) pick up such changes
-within a day automatically; the sync and `just recheck` refresh older ranges
+rechecks the affected readings (see [Sensor metadata](sensors.md#sensor-metadata)). The
+spike and flatline checks also change flags after insert. The
+[rollups](rollups.md#rollups) pick up such changes within a day automatically; the sync and `just recheck` refresh older ranges
 themselves.
 
 ```sh
@@ -53,6 +64,12 @@ is flagged; a level shift (jump without return) is not, and neither is a jump af
 gap, because the long Δt keeps the rate small. Readings without `max_rate` or without
 a neighbour on both sides are never spikes.
 
+The check needs the *next* reading, so it can't run at insert. It runs in the
+database: the function `spike_check(from, to, sensor_id)` re-evaluates the `spike` bit
+for a time range, and a TimescaleDB job (`spike_job`) calls it every minute for the
+last 6 hours. A late reading inside those 6 hours updates its neighbours' bits on the
+next run. Later readings need a [manual recheck](#rechecking-late-data).
+
 Known limitations: the check sees only one neighbour on each side, so it misjudges
 spikes that come close together.
 
@@ -68,22 +85,6 @@ spikes that come close together.
 At realistic fault rates the first two cases are rare, since spikes must arrive back
 to back or one reading apart. A check against the median of a wider window (a Hampel
 filter) would resolve them, at the cost of waiting for more later readings.
-
-The check needs the *next* reading, so it can't run at insert. It runs in the
-database: the function `spike_check(from, to, sensor_id)` re-evaluates the `spike` bit
-for a time range, and a TimescaleDB job (`spike_job`) calls it every minute for the
-last 6 hours. A late reading inside those 6 hours updates its neighbours' bits on the
-next run. For readings that arrive later than that, including everything a
-[backfill](simulator.md#backfill) writes, rerun the check by hand once the ingest has caught up:
-
-```sh
-just jobs                                           # job status, last run, failures
-just recheck 2026-12-01                             # spike and flatline, all sensors from a time on
-just recheck 14d                                    # ... from 14 days before now (also 2h, 30m, '3 days')
-just recheck 2026-12-01 limmat-zurich/temperature   # one sensor (an unknown name rechecks all)
-just psql -c "select alter_job(job_id, config => '{\"lookback\": \"1 day\"}')
-  from timescaledb_information.jobs where proc_name = 'spike_job'"   # widen the window
-```
 
 ## Flatline check
 
@@ -110,13 +111,28 @@ re-evaluates the bit for a time range, and the job `flatline_job` calls it every
 window). A window that ends after `from` reaches back up to the longest
 `flatline_window` (`flatline_reach()`), so the function also rechecks readings that
 far before `from`, and the refreshes after a recheck start that much earlier too.
-Older late data and backfills: `just recheck <since>` (see [Spike check](#spike-check)).
+Older late data needs a [manual recheck](#rechecking-late-data).
 
 ```sh
 # stuck stretches per sensor
 just psql -c "select s.site, s.signal, min(r.time), max(r.time), count(*)
   from reading r join sensor s on s.id = r.sensor_id where r.flag & 8 <> 0
   group by 1, 2 order by 1, 2"
+```
+
+## Rechecking late data
+
+The spike and flatline jobs only look back 6 h and 8 h. For readings that arrive later
+than that, including everything a [backfill](simulator.md#backfill) writes, rerun both
+checks by hand once the ingest has caught up:
+
+```sh
+just jobs                                           # job status, last run, failures
+just recheck 2026-12-01                             # spike and flatline, all sensors from a time on
+just recheck 14d                                    # ... from 14 days before now (also 2h, 30m, '3 days')
+just recheck 2026-12-01 limmat-zurich/temperature   # one sensor (an unknown name rechecks all)
+just psql -c "select alter_job(job_id, config => '{\"lookback\": \"1 day\"}')
+  from timescaledb_information.jobs where proc_name = 'spike_job'"   # widen the window
 ```
 
 ## Gap detection
