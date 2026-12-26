@@ -51,11 +51,16 @@ flowchart TB
 ## Ingest
 
 The ingest subscribes (in `on_connect`, so it resubscribes after a reconnect) to every
-uplink, validates it against the message contract, and inserts one row per signal.
-Uplinks it can't accept (bad JSON, missing `site` tag or decoded `object`, unknown
-sensor) are logged and stored in the `dead_letter` table (see [Dead letters](#dead-letters)). Duplicates (QoS 1 redelivery, retransmissions) hit the primary key
-`(sensor_id, time)` and are logged as `0 rows inserted`. Every 60 s the ingest
-publishes its counters on `lab/stats/ingest` (see [Broker metrics](monitoring.md#broker-metrics)).
+uplink, validates it against the [message contract](#message-contract), and inserts one
+row per signal.
+
+- **Rejected uplinks** (bad JSON, missing `site` tag or decoded `object`, unknown
+  sensor) are logged and stored in the `dead_letter` table (see
+  [Dead letters](#dead-letters)).
+- **Duplicates** (QoS 1 redelivery, retransmissions) hit the primary key
+  `(sensor_id, time)` and are logged as `0 rows inserted`.
+- **Counters** are published on `lab/stats/ingest` every 60 s (see
+  [Broker metrics](monitoring.md#broker-metrics)).
 
 ```mermaid
 sequenceDiagram
@@ -97,9 +102,12 @@ ingest path again.
 Database errors are not dead-lettered (the database is what failed); they still stop
 the ingest.
 
-To fix an `unknown_sensor`: add the sensor to `sensors.yaml`, `just sync-sensors`, then
-`just replay-dead-letters`. The readings that were already stored are absorbed by the
-primary key.
+To fix an `unknown_sensor`:
+
+1. Add the sensor to `sensors.yaml`.
+2. Run `just sync-sensors`.
+3. Run `just replay-dead-letters`. The readings that were already stored are absorbed by
+   the primary key.
 
 ```sh
 just dead-letters          # latest 20: id, received_at, reason, topic, detail
@@ -123,8 +131,9 @@ sequenceDiagram
 ```
 
 Replay is safe to repeat and to run while the ingest is running: readings that already
-arrived are absorbed by the primary key. The [Sensor readings](monitoring.md#dashboards) dashboard
-shows the dead-letter count of the last 24 h and the latest 10; an alert is still missing.
+arrived are absorbed by the primary key. The
+[Sensor readings](monitoring.md#dashboards) dashboard shows the dead-letter count of the
+last 24 h and the latest 10; an alert is still missing.
 
 ## Message contract
 
@@ -194,20 +203,20 @@ Example:
 docker-compose.yaml         Mosquitto, TimescaleDB, Grafana (pinned images, named volumes)
 mosquitto.conf              broker config (anonymous, lab only, persistence)
 grafana/provisioning/       Grafana datasource and dashboards (JSON in dashboards/json/), loaded at startup
+db/migrations/              database schema (dbmate SQL migrations)
 src/main.py                 ingest entry point
 src/mqtt_lab/db.py          DB connection
-db/migrations/              database schema (dbmate SQL migrations)
-docs/                       topic documentation (index in the README); schema.md is the schema reference
 src/mqtt_lab/subscriber.py  MQTT → reading table; rejects → dead_letter, replay
-src/mqtt_lab/metrics.py     $SYS + client counters → metric table (mqtt-lab-metrics)
 src/mqtt_lab/models.py      message contracts: ChirpStack uplink, client stats
 src/mqtt_lab/mapping.py     uplink → reading rows
 src/mqtt_lab/sensors.py     sensors.yaml models + sync into sensor / sensor_config
+src/mqtt_lab/metrics.py     $SYS + client counters → metric table (mqtt-lab-metrics)
 src/mqtt_lab/admin.py       mqtt-lab-admin CLI (sync-sensors, replay-dead-letters)
 src/mqtt_lab/sim/           sensor simulator (config, values, publisher, run loop, CLI)
 sim.yaml                    simulator config
 sensors.yaml                sensor metadata (units, thresholds, validity periods)
 tests/                      pytest suite
+docs/                       topic documentation (index in the README); schema.md is the schema reference
 AGENTS.md                   conventions, design notes, task list
 .pre-commit-config.yaml     ruff format + pyright on every commit
 justfile                    shortcuts: `just` lists them
