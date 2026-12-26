@@ -1,6 +1,6 @@
 ---
 title: Rollups
-description: The continuous aggregates reading_5m and reading_1h: columns, refresh policies, and when an explicit refresh is needed.
+description: "The continuous aggregates reading_5m and reading_1h: columns, refresh policies, and when an explicit refresh is needed."
 created: 2026-12-26
 last_updated: 2026-12-26
 ---

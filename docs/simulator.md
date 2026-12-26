@@ -1,6 +1,6 @@
 ---
 title: Simulator
-description: Sensor simulator reference: sim.yaml keys, hot reload, backfill of history, and fault injection.
+description: "Sensor simulator reference: sim.yaml keys, hot reload, backfill of history, and fault injection."
 created: 2026-12-26
 last_updated: 2026-12-26
 ---
