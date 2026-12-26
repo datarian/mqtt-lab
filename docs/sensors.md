@@ -10,8 +10,12 @@ last_updated: 2026-12-26
 Every measured series is a **sensor**: one `(site, signal)` pair, for example
 `limmat-zurich / temperature`. Its thresholds live in [`sensors.yaml`](../sensors.yaml),
 and `just sync-sensors` writes them to the `sensor` and `sensor_config` tables. The
-data-quality checks read them from there (see [Data quality](data-quality.md#data-quality)). `reading` points at its
-sensor (`sensor_id`); the ingest looks the id up from `(site, signal)`.
+data-quality checks read them from there (see
+[Data quality](data-quality.md#data-quality)). `reading` points at its sensor
+(`sensor_id`); the ingest looks the id up from `(site, signal)`. The tables are drawn in
+the [schema reference](schema.md).
+
+## Validity periods
 
 Thresholds change over time (a probe is recalibrated, a range is tightened), so each
 sensor has a list of **validity periods**. A period starts at its `valid_from` and
@@ -39,6 +43,8 @@ it arrived.
   retired_at: 2027-06-01T00:00:00Z       # optional: ends the last period
 ```
 
+## Thresholds
+
 | Key | Check | Meaning |
 |---|---|---|
 | `unit` | — | required |
@@ -53,6 +59,8 @@ holds when the interval changes and after gaps; at short intervals it amplifies 
 (two readings 30 s apart that differ by 0.2 are a rate of 0.4/min), so pick it with
 the reporting interval in mind.
 
+## Syncing
+
 **Stored periods are append-only.** `just sync-sensors` compares the file with the
 database, in one transaction, and only ever:
 
@@ -63,15 +71,8 @@ database, in one transaction, and only ever:
 Any other difference (an edited threshold, a moved `valid_from`, a removed entry,
 an un-retired sensor) is refused with an error naming the sensor and period, and
 nothing is written. History in the database can't be rewritten from the file: to fix
-a stored period, correct it by SQL (and recheck flags, see below), then make the file
+a stored period, correct it by SQL, [recheck the flags by hand](#recheck-by-hand), then make the file
 match.
-
-New periods may start in the past (a recalibration recorded a day late). The readings
-such a period takes over are **rechecked** in the same transaction: their
-`out_of_range`/`no_config` bits are recomputed with `config_flags()` and their `spike`
-bit with `spike_check()` (a new `max_rate` changes what counts as a spike) and their
-`flatline` bit with `flatline_check()`.
-Retiring a sensor in the past turns its later readings into `no_config`.
 
 ```
 $ just sync-sensors
@@ -81,12 +82,24 @@ $ just sync-sensors
 Running it twice changes nothing. A sensor that is in the database but no longer in
 the file is left unchanged and reported as a warning.
 
-Recheck by hand (after fixing a period by SQL):
+## Rechecks
+
+New periods may start in the past (a recalibration recorded a day late). The readings
+such a period takes over are **rechecked** in the same transaction:
+
+- their `out_of_range`/`no_config` bits with `config_flags()`,
+- their `spike` bit with `spike_check()` (a new `max_rate` changes what counts as a
+  spike),
+- their `flatline` bit with `flatline_check()`.
+
+Retiring a sensor in the past turns its later readings into `no_config`.
+
+### Recheck by hand
+
+After fixing a stored period by SQL:
 
 ```sh
 just psql -c "update reading set flag = (flag & ~3) | config_flags(sensor_id, time, value)
   where flag <> ((flag & ~3) | config_flags(sensor_id, time, value))"
 just recheck -infinity
 ```
-
-The tables are drawn in the [schema reference](schema.md).
