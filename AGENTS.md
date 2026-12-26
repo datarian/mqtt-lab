@@ -53,6 +53,8 @@ pyproject.toml / uv.lock   # Python 3.13, managed with uv
 src/main.py                # entry point: DB connection + MQTT loop
 src/mqtt_lab/db.py    # DB connection only
 db/migrations/             # schema: dbmate SQL migrations
+docs/                      # topic docs linked from the README: architecture, simulator, sensors,
+                           # data-quality, rollups, monitoring, development
 docs/schema.md             # schema reference: mermaid ER diagram, functions, jobs
 src/mqtt_lab/subscriber.py  # MQTT → reading table; rejects → dead_letter, replay
 src/mqtt_lab/metrics.py     # $SYS + client counters → metric table
@@ -81,7 +83,8 @@ just check                    # run the hooks on all files
 ```
 
 All everyday commands are recipes in the `justfile` (`just` lists them). When adding a
-runnable component (simulator, jobs), add a recipe for it and list it in the README.
+runnable component (simulator, jobs), add a recipe for it and list it in
+`docs/development.md` (and in the README's short table if it is an everyday command).
 
 - Grafana: http://localhost:3000 (admin/admin on first login).
 - Postgres: `postgres` / `lab`, database `postgres`.
@@ -121,8 +124,11 @@ runnable component (simulator, jobs), add a recipe for it and list it in the REA
   `main`; one feature branch per topic, merged locally by the owner. The remote is
   `origin` = `github.com/datarian/mqtt-lab` (private).
   Keep schema changes in separate commits from feature code.
-- Keep `README.md` current with every change, including its mermaid diagrams of the
-  system. Update the task list in this file as items get done.
+- Keep the docs current with every change, including their mermaid diagrams. `README.md`
+  stays short (overview, quick start, running a simulation, everyday commands);
+  details go in the topic page under `docs/`, linked from the README's documentation
+  table. Each page in `docs/` has YAML frontmatter (`title`, `description`, `created`,
+  `last_updated`): set `last_updated` to the date of every change. Update the task list in this file as items get done.
 
 ### Python
 

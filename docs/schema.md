@@ -1,3 +1,10 @@
+---
+title: Database schema
+description: Reference for the TimescaleDB schema built by the migrations, with an ER diagram, tables, views, functions and jobs.
+created: 2026-12-15
+last_updated: 2026-12-26
+---
+
 # Database schema
 
 Reference for the TimescaleDB schema as built by `db/migrations/` (latest:
