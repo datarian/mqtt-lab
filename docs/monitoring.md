@@ -7,6 +7,9 @@ last_updated: 2026-12-26
 
 # Monitoring
 
+Two parts: the [metrics bridge](#broker-metrics) that stores broker and client counters,
+and the Grafana [dashboards](#dashboards) for sensor readings and broker status.
+
 ## Broker metrics
 
 `just metrics` runs a small bridge (`src/mqtt_lab/metrics.py`) that stores broker and
@@ -19,31 +22,21 @@ client counters in the `metric` hypertable, one row per value received:
 | `name` | e.g. `publish/messages/dropped`, `clients/connected`, `acked` |
 | `value` | the number |
 
-- **Broker:** Mosquitto checks about 70 `$SYS/broker/...` topics every 10 s
-  (`sys_interval` in `mosquitto.conf`) and publishes those whose value changed; a new
-  subscriber gets all of them (retained). So `uptime` and the load averages arrive every
-  10 s, `publish/messages/dropped` only when it changes. The bridge stores every numeric one under its
-  topic minus the `$SYS/broker/` prefix (`19010 seconds` becomes 19010; the version
-  string is skipped). Counters such as `publish/messages/dropped` are cumulative since
-  the broker started; the `load/.../1min` values are Mosquitto's own moving averages per
-  minute.
-- **Clients:** counters published as a flat JSON object on `lab/stats/<source>`
-  (model `ClientStats` in `models.py`), cumulative since the client started, QoS 0.
-  Invalid payloads are logged and skipped.
-
-  | source | when | counters |
-  |---|---|---|
-  | `sim` | every minute | `published` (incl. duplicates), `duplicates`, `acked` (PUBACKs) |
-  | `backfill` | once at the end | same as `sim` |
-  | `ingest` | every 60 s | `uplinks` (received), `rejected` (dead-lettered), `inserted` / `duplicate` (reading rows) |
-
-  `acked` counts PUBACKs of uplinks only; the stats messages themselves (QoS 0)
-  are not counted. Rows that a partially known uplink stored before it was
-  dead-lettered are not in `inserted`.
-
 The bridge is independent of the ingest, so broker metrics keep coming while the ingest
 is down. It writes up to roughly half a million rows a day; retention comes with the
 retention task.
+
+### Broker values
+
+Mosquitto checks about 70 `$SYS/broker/...` topics every 10 s (`sys_interval` in
+`mosquitto.conf`) and publishes those whose value changed; a new subscriber gets all of
+them (retained). So `uptime` and the load averages arrive every 10 s,
+`publish/messages/dropped` only when it changes.
+
+- The bridge stores every numeric value under its topic minus the `$SYS/broker/` prefix
+  (`19010 seconds` becomes 19010; the version string is skipped).
+- Counters such as `publish/messages/dropped` are cumulative since the broker started.
+- The `load/.../1min` values are Mosquitto's own moving averages per minute.
 
 ```sh
 # latest value of a few broker metrics
@@ -51,6 +44,22 @@ just psql -c "select distinct on (name) name, value, time from metric
   where source = 'broker' and name in ('clients/connected', 'publish/messages/dropped', 'store/messages/count')
   order by name, time desc"
 ```
+
+### Client counters
+
+Clients publish their counters as a flat JSON object on `lab/stats/<source>` (model
+`ClientStats` in `models.py`), cumulative since the client started, QoS 0. Invalid
+payloads are logged and skipped.
+
+| source | when | counters |
+|---|---|---|
+| `sim` | every minute | `published` (incl. duplicates), `duplicates`, `acked` (PUBACKs) |
+| `backfill` | once at the end | same as `sim` |
+| `ingest` | every 60 s | `uplinks` (received), `rejected` (dead-lettered), `inserted` / `duplicate` (reading rows) |
+
+`acked` counts PUBACKs of uplinks only; the stats messages themselves (QoS 0) are not
+counted. Rows that a partially known uplink stored before it was dead-lettered are not in
+`inserted`.
 
 ## Dashboards
 
